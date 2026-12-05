@@ -5,6 +5,8 @@ import Photos
 import AVKit
 import UniformTypeIdentifiers
 import Security
+import CoreMedia
+import CoreVideo
 
 // Naise+ v10 UI (iOS 17+). Uses the existing FastAPI job API:
 // POST /process -> 202 {job_id}; GET /jobs/{id}; GET /jobs/{id}/download.
@@ -26,13 +28,168 @@ private struct NaisePickedVideo: Transferable {
 }
 
 private struct NaiseJobCreated: Decodable { let job_id: String }
-private struct NaiseJobStatus: Decodable {
+struct NaiseJobStatus: Decodable {
+    let master_state: String?
+    let whatsapp_state: String?
     let state: String
     let progress: Int
     let stage: String?
     let error: String?
     let engine: String?
+
+    func isReady(_ variant: NaiseVariant) -> Bool {
+        let phase = variant == .master ? master_state : whatsapp_state
+        return phase.map { $0 == "ready" } ?? (state == "ready")
+    }
 }
+enum NaiseVariant: String, CaseIterable {
+    case master = "Master"
+    case whatsapp = "WhatsApp Optimized"
+}
+
+struct NaiseLocalOutput {
+    let jobID: String
+    let variant: NaiseVariant
+    let url: URL
+    let width: Int
+    let height: Int
+    let frameRate: Double
+    let bytes: Int64
+    let color: String
+
+    var dimensions: String { "\(width) × \(height)" }
+    var rateLabel: String {
+        guard frameRate.isFinite, frameRate > 0 else { return "Unavailable" }
+        return frameRate.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
+    }
+    var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+
+    struct ColorEvidence {
+        let transfer: String?
+        let primaries: String?
+        let matrix: String?
+        let componentDepth: Int?
+        let hevcConfig: Data?
+
+        var confirmsTenBits: Bool {
+            // ISO/IEC 14496-15 HEVCDecoderConfigurationRecord, bitDepth{Luma,Chroma}Minus8.
+            // Main10 profile alone only describes decoder capability.
+            if let data = hevcConfig {
+                let header = [UInt8](data.prefix(23))
+                guard header.count == 23, header[0] == 1, header[17] == 0xFA,
+                      header[18] == 0xFA else { return false }
+                return componentDepth == nil || componentDepth == 10
+            }
+            return componentDepth == 10
+        }
+
+        init(transfer: String?, primaries: String?, matrix: String?, componentDepth: Int?, hevcConfig: Data?) {
+            self.transfer = transfer
+            self.primaries = primaries
+            self.matrix = matrix
+            self.componentDepth = componentDepth
+            self.hevcConfig = hevcConfig
+        }
+
+        init(_ description: CMFormatDescription) {
+            func value(_ key: CFString) -> Any? {
+                CMFormatDescriptionGetExtension(description, extensionKey: key)
+            }
+            let atoms = value(kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any]
+            self.init(transfer: value(kCMFormatDescriptionExtension_TransferFunction) as? String,
+                      primaries: value(kCMFormatDescriptionExtension_ColorPrimaries) as? String,
+                      matrix: value(kCMFormatDescriptionExtension_YCbCrMatrix) as? String,
+                      componentDepth: (value(kCMFormatDescriptionExtension_BitsPerComponent) as? NSNumber)?.intValue,
+                      hevcConfig: atoms?["hvcC"] as? Data)
+        }
+    }
+
+    static func colorLabel(_ evidence: [ColorEvidence]) -> String {
+        let hlg = kCVImageBufferTransferFunction_ITU_R_2100_HLG as String
+        let pq = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+        if let hdr = evidence.first(where: { $0.transfer == hlg || $0.transfer == pq }) {
+            let verified = evidence.allSatisfy {
+                $0.transfer == hdr.transfer && $0.confirmsTenBits &&
+                $0.primaries == kCVImageBufferColorPrimaries_ITU_R_2020 as String &&
+                $0.matrix == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String
+            }
+            if verified { return hdr.transfer == hlg ? "10-bit HLG HDR ✓" : "10-bit PQ HDR ✓" }
+            return "HDR unverified"
+        }
+        guard let first = evidence.first?.transfer,
+              evidence.allSatisfy({ $0.transfer == first }) else { return "Color info unavailable" }
+        let rec709 = kCVImageBufferTransferFunction_ITU_R_709_2 as String
+        let sRGB = kCVImageBufferTransferFunction_sRGB as String
+        if first == rec709 || first == sRGB { return "SDR" }
+        return "Color info unavailable"
+    }
+
+    // Open and read from the actual URL at the moment of the tap (including protected files).
+    static func isReadableVideoFile(_ url: URL) -> Bool {
+        guard url.isFileURL,
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let stream = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? stream.close() }
+        do { return try stream.read(upToCount: 1)?.isEmpty == false }
+        catch { return false }
+    }
+
+    static func displayBounds(size: CGSize, transform: CGAffineTransform) -> CGRect {
+        CGRect(origin: .zero, size: size).applying(transform).standardized
+    }
+
+    static func inspect(_ url: URL, job: String, variant: NaiseVariant) async throws -> Self {
+        let asset = AVURLAsset(url: url)
+        let invalid = NSError(domain: "Naise+", code: 422,
+                              userInfo: [NSLocalizedDescriptionKey: "Downloaded video is invalid."])
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw invalid }
+        let duration = try await asset.load(.duration)
+        let natural = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let display = displayBounds(size: natural, transform: transform)
+        let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+        guard duration.seconds.isFinite, duration.seconds > 0,
+              display.width.isFinite, display.height.isFinite,
+              display.width >= 1, display.height >= 1, let bytes, bytes.int64Value > 0 else { throw invalid }
+        let descriptions = try? await track.load(.formatDescriptions)
+        let evidence = descriptions?.map { ColorEvidence($0) } ?? []
+        let rate = try? await track.load(.nominalFrameRate)
+        return Self(jobID: job, variant: variant, url: url, width: Int(display.width.rounded()),
+                    height: Int(display.height.rounded()), frameRate: Double(rate ?? 0),
+                    bytes: bytes.int64Value, color: colorLabel(evidence))
+    }
+}
+
+// A single selection drives the file row, all metadata and all three file actions.
+struct NaiseResultFiles {
+    let jobID: String
+    private(set) var preferred: NaiseVariant
+    private(set) var files: [NaiseVariant: NaiseLocalOutput] = [:]
+    private(set) var errors: [NaiseVariant: String] = [:]
+    var saved: Set<URL> = []
+
+    init(jobID: String = "", preferred: NaiseVariant = .master) {
+        self.jobID = jobID
+        self.preferred = preferred
+    }
+
+    var selected: NaiseLocalOutput? { files[preferred] ?? files[.master] ?? files[.whatsapp] }
+
+    mutating func select(_ variant: NaiseVariant) {
+        if files[variant] != nil { preferred = variant }
+    }
+
+    mutating func accept(_ file: NaiseLocalOutput) {
+        guard file.jobID == jobID else { return }
+        files[file.variant] = file
+        errors.removeValue(forKey: file.variant)
+    }
+
+    mutating func failed(_ variant: NaiseVariant, message: String) {
+        if files[variant] == nil { errors[variant] = message }
+    }
+}
+
 private struct NaiseClipInfo {
     var width = 0
     var height = 0
@@ -268,35 +425,7 @@ private enum NaiseAPI {
 
         try FileManager.default.moveItem(at: tempURL, to: dest)
 
-        do {
-            let asset = AVURLAsset(url: dest)
-            let tracks = try await asset.loadTracks(
-                withMediaType: .video
-            )
-            let duration = try await asset.load(.duration)
-            let seconds = CMTimeGetSeconds(duration)
-
-            guard !tracks.isEmpty,
-                  seconds.isFinite,
-                  seconds > 0 else {
-
-                throw NSError(
-                    domain: "Naise+",
-                    code: 422,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "Invalid Auto HQ video."
-                    ]
-                )
-            }
-
-            try Task.checkCancellation()
-            return dest
-
-        } catch {
-            try? FileManager.default.removeItem(at: dest)
-            throw error
-        }
+        return dest
     }
 
     static func download(job: String, base: String, token: String) async throws -> URL {
@@ -345,23 +474,10 @@ struct ContentView: View {
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var selected: PhotosPickerItem?
     @State private var inputURL: URL?
-    @State private var outputURL: URL?
-
-    // NAISE_DUAL_OUTPUT_V1
-    @State private var whatsappURL: URL?
-
-    // NAISE_WA_OUTPUT_FIX_V1
-    private var resultOutputURL: URL? {
-        if platform == "WhatsApp" {
-            return whatsappURL
-        }
-        return outputURL
-    }
-    @State private var whatsappError: String?
+    @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
     @State private var platform = "WhatsApp"
     @State private var resolution = "4K"
-    @State private var fps = 60
     @State private var aiEnhance = true
     @State private var page = 0
     @State private var processing = false
@@ -370,7 +486,6 @@ struct ContentView: View {
     @State private var failure: String?
     @State private var settings = false
     @State private var shareItem: NaiseShareItem?
-    @State private var savedPath: String?
     @State private var isSavingToPhotos = false
     @State private var player: AVPlayer?
     @State private var activeTask: Task<Void, Never>?
@@ -418,8 +533,8 @@ struct ContentView: View {
         .sheet(isPresented: $settings) { serverSettings }
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
         .sheet(isPresented: $showResultPlayer) {
-            if let url = resultOutputURL {
-                VideoPlayer(player: playerFor(url))
+            if let player {
+                VideoPlayer(player: player)
                     .background(Color.black)
                     .presentationDetents([.large])
             }
@@ -549,39 +664,29 @@ struct ContentView: View {
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
 
-    private func fileSizeText(_ url: URL) -> String {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let bytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
     // Video playback is available only after a completed server download.
     // The source clip is never shown as an enhanced preview.
-    private func playerFrame(height: CGFloat, radius: CGFloat = 28, result: Bool = false) -> some View {
+    private func playerFrame(height: CGFloat, radius: CGFloat = 28) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return ZStack {
-            if result, let url = resultOutputURL {
-                VideoPlayer(player: playerFor(url))
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: processing ? "hourglass" : "play.rectangle.on.rectangle")
-                        .font(.system(size: 30, weight: .regular))
-                        .foregroundStyle(accent)
-                    Text("Preview available after processing")
-                        .font(.system(size: 15, weight: .medium))
+            VStack(spacing: 10) {
+                Image(systemName: processing ? "hourglass" : "play.rectangle.on.rectangle")
+                    .font(.system(size: 30, weight: .regular))
+                    .foregroundStyle(accent)
+                Text("Preview available after processing")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(secondary)
+                    .multilineTextAlignment(.center)
+                if processing {
+                    ProgressView(value: Double(progress), total: 100)
+                        .tint(accent)
+                        .frame(maxWidth: 200)
+                    Text("\(stage) · \(progress)%")
+                        .font(.system(size: 13))
                         .foregroundStyle(secondary)
-                        .multilineTextAlignment(.center)
-                    if processing {
-                        ProgressView(value: Double(progress), total: 100)
-                            .tint(accent)
-                            .frame(maxWidth: 200)
-                        Text("\(stage) · \(progress)%")
-                            .font(.system(size: 13))
-                            .foregroundStyle(secondary)
-                    }
                 }
-                .padding(12)
             }
+            .padding(12)
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
@@ -657,7 +762,7 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
-                    .buttonStyle(.plain).disabled(processing)
+                    .buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
                 Button { failure = "Trim is not available yet; source video has not been changed." } label: { toolTile("scissors", "Trim") }
                     .buttonStyle(.plain)
                 Button { if inputURL == nil { failure = "Import a video first." } else { showInfo = true } } label: { toolTile("info.circle", "Details") }
@@ -674,7 +779,7 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing)
+            }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
         }
     }
 
@@ -770,16 +875,22 @@ struct ContentView: View {
                     segmented(["1080p", "4K"], selection: resolution) { resolution = $0 }
                 }
                 settingsRow("film", title: "Frame Rate", subtitle: "Smoother motion") {
-                    segmented(["30 FPS", "60 FPS"], selection: "\(fps) FPS") { fps = $0.hasPrefix("30") ? 30 : 60 }
+                    Text("60 FPS")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.selText)
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(theme.selFill, in: Capsule())
+                        .padding(3)
+                        .background(inactiveFill, in: Capsule())
                 }
             }
             aiEnhancementCard
             if processing {
                 exportProgressButton
                 glassButton("Stop checking status", symbol: "pause.circle") {
-                    activeTask?.cancel(); activeTask = nil
-                    processing = false
-                    stage = "Job continues on PC; reopen to reconnect"
+                    activeTask?.cancel()
+                    stage = "Stopping status checks"
                 }
             } else {
                 metalButton("Enhance & Export", symbol: "sparkles") {
@@ -820,12 +931,24 @@ struct ContentView: View {
     // MARK: Result (only real values: resolution, FPS, file size)
     private var scaleGain: Double {
         let source = Double(min(clip.width, clip.height))
-        return source > 0 ? (resolution == "4K" ? 2160 : 1080) / source : 0
+        guard source > 0, let file = outputs.selected else { return 0 }
+        return Double(min(file.width, file.height)) / source
     }
 
     private func statusCard(done: Bool, saved: Bool) -> some View {
         let title = saved ? "Video Saved Successfully" : done ? "Video Enhanced Successfully" : processing ? "Enhancing Your Video" : "No enhanced video yet"
-        let subtitle = saved ? "Your video has been enhanced and\nsaved to your library." : done ? "Your video has been enhanced and\nis ready to save or share." : processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
+        let subtitle: String
+        if let file = outputs.selected {
+            if file.variant == .master && outputs.errors[.whatsapp] != nil {
+                subtitle = "Master ready. WhatsApp copy unavailable."
+            } else if file.variant == .master && processing {
+                subtitle = "Master ready to save or share."
+            } else {
+                subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
+            }
+        } else {
+            subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
+        }
         return surface(radius: 28) {
             VStack(spacing: 7) {
                 ZStack {
@@ -868,17 +991,17 @@ struct ContentView: View {
 
     private func qualityCard(done: Bool) -> some View {
         let active = done && scaleGain > 0
-        let badge = "+\(Int(max(0, (scaleGain - 1) * 100)))%"
+        let badge = String(format: "%+.0f%%", (scaleGain - 1) * 100)
         return surface(radius: 24) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "chart.bar.fill").font(.system(size: 16))
-                    Text("Quality Improvement").font(.system(size: 15, weight: .semibold))
+                    Text("Resolution Change").font(.system(size: 15, weight: .semibold))
                 }
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         qualityValue(active: active)
-                        Text("Resolution ↑")
+                        Text("Short edge")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(theme.selText)
                             .padding(.horizontal, 10)
@@ -886,6 +1009,8 @@ struct ContentView: View {
                             .background(Capsule().fill(theme.selFill))
                     }
                     qualityChart(active: active, badge: badge)
+                        .accessibilityLabel("Short-edge change")
+                        .accessibilityValue(active ? badge : "Unavailable")
                 }
             }
             .padding(14)
@@ -900,6 +1025,7 @@ struct ContentView: View {
                 Text(caption).font(.system(size: 13)).foregroundStyle(secondary).frame(height: 18)
                 if let small {
                     Text(small).font(.system(size: 11)).foregroundStyle(secondary)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                 }
             }
             .padding(.top, 12)
@@ -909,78 +1035,90 @@ struct ContentView: View {
         }
     }
 
-    private func resultFileRow(done: Bool, outLabel: String) -> some View {
-        Button {
-            if resultOutputURL != nil { showResultPlayer = true }
-        } label: {
-            surface(radius: 20) {
-                HStack(spacing: 12) {
-                    Image(systemName: resultOutputURL == nil ? "film" : "play.rectangle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(accent)
-                        .frame(width: 88, height: 52)
-                        .background(inactiveFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("My Video (Enhanced).mp4").font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                        Text(done ? "\(outLabel) · \(fps) FPS · \(resultOutputURL.map { fileSizeText($0) } ?? "")" : "Process a clip to enable sharing")
-                            .font(.system(size: 13))
-                            .foregroundStyle(secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(secondary)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 68)
-            }
+    private func validateResultAction(_ file: NaiseLocalOutput) -> Bool {
+        guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else { return false }
+        outputs.select(file.variant)
+        guard NaiseLocalOutput.isReadableVideoFile(file.url) else {
+            failure = "This copy can’t be opened. Try again or choose another available output."
+            return false
         }
-        .buttonStyle(.plain)
-        .disabled(resultOutputURL == nil)
+        return true
+    }
+
+    private func resultFileRow(_ file: NaiseLocalOutput?) -> some View {
+        surface(radius: 20) {
+            HStack(spacing: 12) {
+                Button {
+                    guard let file, validateResultAction(file) else { return }
+                    player = AVPlayer(url: file.url)
+                    showResultPlayer = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: file == nil ? "film" : "play.rectangle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(accent)
+                            .frame(width: 88, height: 52)
+                            .background(inactiveFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
+                                .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" }
+                                 ?? "Process a clip to enable sharing")
+                                .font(.system(size: 13))
+                                .foregroundStyle(secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(file == nil)
+                Menu {
+                    ForEach(NaiseVariant.allCases, id: \.self) { variant in
+                        Button {
+                            outputs.select(variant)
+                        } label: {
+                            if variant == file?.variant {
+                                Label(variant.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(variant.rawValue)
+                            }
+                        }.disabled(outputs.files[variant] == nil)
+                    }
+                } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(secondary)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Choose output")
+                .disabled(file == nil || isSavingToPhotos)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 68)
+        }
     }
 
     private var resultScreen: some View {
-        let done = resultOutputURL != nil
-        let saved = resultOutputURL.map { savedPath == $0.path } ?? false
-        let outLabel = resolution == "4K" ? "4K" : "1080p"
-        let outDims = resolution == "4K" ? "(3840 × 2160)" : "(1920 × 1080)"
+        let file = outputs.selected
+        let saved = file.map { outputs.saved.contains($0.url) } ?? false
         return VStack(spacing: 10) {
             header("Result")
-            statusCard(done: done, saved: saved)
-            qualityCard(done: done)
+            statusCard(done: file != nil, saved: saved)
+            qualityCard(done: file != nil)
             HStack(spacing: 8) {
-                resultTile(symbol: "sparkles.tv", value: done ? outLabel : "—", caption: "Resolution", small: done ? outDims : nil)
-                resultTile(symbol: "square.stack.3d.up", value: done ? "\(fps) FPS" : "—", caption: "Frame Rate")
-                resultTile(symbol: "externaldrive", value: resultOutputURL.map { fileSizeText($0) } ?? "—", caption: "File Size")
+                resultTile(symbol: "sparkles.tv", value: file?.dimensions ?? "—", caption: "Resolution", small: file?.color)
+                resultTile(symbol: "square.stack.3d.up", value: file?.rateLabel ?? "—", caption: "Frame Rate")
+                resultTile(symbol: "externaldrive", value: file?.sizeLabel ?? "—", caption: "File Size")
             }
-            resultFileRow(done: done, outLabel: outLabel)
-            if let outputURL {
-                metalButton("Share WhatsApp", symbol: "square.and.arrow.up") {
-                    if let whatsappURL {
-                        shareItem = NaiseShareItem(url: whatsappURL)
-                    } else {
-                        failure = whatsappError.map {
-                            "Auto HQ unavailable: \($0). Your original video is still ready to save."
-                        } ?? "Auto HQ video is unavailable."
-                    }
-                }
-                .disabled(processing || isSavingToPhotos)
-                .contextMenu {
-                    Button {
-                        shareItem = NaiseShareItem(url: outputURL)
-                    } label: {
-                        Label("Share Premium Original", systemImage: "square.and.arrow.up")
-                    }
-                }
+            resultFileRow(file)
+            if let file {
+                metalButton(file.variant == .master ? "Share Master" : "Share WhatsApp", symbol: "square.and.arrow.up") {
+                    guard validateResultAction(file) else { return }
+                    shareItem = NaiseShareItem(url: file.url)
+                }.disabled(isSavingToPhotos)
                 glassButton(isSavingToPhotos ? "Saving..." : saved ? "Saved to Photos ✓" : "Save to Photos", symbol: "square.and.arrow.down") {
-                    Task {
-                        guard let selectedOutput = resultOutputURL else {
-                            failure = "WhatsApp Optimized video is unavailable."
-                            return
-                        }
-                        await saveToPhotos(selectedOutput)
-                    }
-                }.disabled(saved || isSavingToPhotos || resultOutputURL == nil)
+                    outputs.select(file.variant)
+                    Task { await saveToPhotos(file.url) }
+                }.disabled(saved || isSavingToPhotos)
             } else {
                 metalButton("Go to Enhance", symbol: "sparkles") { page = 1 }
                 glassButton("Save to Photos", symbol: "square.and.arrow.down") {}.disabled(true).opacity(0.55)
@@ -994,6 +1132,15 @@ struct ContentView: View {
         p.addCurve(to: CGPoint(x: 80 * sx, y: 44 * sy), control1: CGPoint(x: 30 * sx, y: 50 * sy), control2: CGPoint(x: 50 * sx, y: 48 * sy))
         p.addCurve(to: CGPoint(x: 150 * sx, y: 28 * sy), control1: CGPoint(x: 110 * sx, y: 40 * sy), control2: CGPoint(x: 120 * sx, y: 40 * sy))
         p.addCurve(to: CGPoint(x: 174 * sx, y: 12 * sy), control1: CGPoint(x: 162 * sx, y: 22 * sy), control2: CGPoint(x: 168 * sx, y: 14 * sy))
+        if scaleGain > 0 && scaleGain < 1 {
+            return p.applying(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 64 * sy))
+        }
+        if scaleGain == 1 {
+            var level = Path()
+            level.move(to: CGPoint(x: 4 * sx, y: 32 * sy))
+            level.addLine(to: CGPoint(x: 174 * sx, y: 32 * sy))
+            return level
+        }
         return p
     }
 
@@ -1024,7 +1171,7 @@ struct ContentView: View {
                     .stroke(line, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 if active {
                     Circle().fill(ink).frame(width: 7, height: 7)
-                        .position(x: 174 * sx, y: 12 * sy)
+                        .position(curve.currentPoint ?? .zero)
                 }
             }
         }
@@ -1047,13 +1194,6 @@ struct ContentView: View {
         }
     }
 
-        // Reuse a single player when possible. Preview always uses the actual video.
-    private func playerFor(_ url: URL) -> AVPlayer {
-        if let player, let current = (player.currentItem?.asset as? AVURLAsset)?.url, current == url { return player }
-        let created = AVPlayer(url: url)
-        DispatchQueue.main.async { self.player = created }
-        return created
-    }
     private var serverSettings: some View {
         NavigationStack {
             Form {
@@ -1096,7 +1236,7 @@ struct ContentView: View {
         }
     }
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing else { return }
+        guard !isSavingToPhotos, !processing, lastJobID.isEmpty else { return }
         guard let item else { return }
         do {
             let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
@@ -1108,16 +1248,14 @@ struct ContentView: View {
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
             let rate = try await track.load(.nominalFrameRate)
             let duration = try await asset.load(.duration)
-            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)), fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)))
-            guard !processing, !isSavingToPhotos else {
+            guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
 
-            whatsappURL = nil
-            whatsappError = nil
-
-            inputURL = url; outputURL = nil; savedPath = nil; player = nil; progress = 0; stage = "Ready"
+            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)), fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)))
+            outputs = NaiseResultFiles()
+            inputURL = url; player = nil; progress = 0; stage = "Ready"
             page = 1
         } catch { failure = error.localizedDescription }
     }
@@ -1194,11 +1332,9 @@ struct ContentView: View {
         processing = true
         progress = 0
         stage = "Uploading"
-        whatsappURL = nil
-        whatsappError = nil
-        outputURL = nil
-        savedPath = nil
+        outputs = NaiseResultFiles()
         player = nil
+        let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
         let selectedResolution = resolution
 
@@ -1220,6 +1356,7 @@ struct ContentView: View {
                     token: token
                 )
 
+                outputs = NaiseResultFiles(jobID: job, preferred: preferred)
                 lastJobID = job
                 lastJobBase = base
 
@@ -1339,77 +1476,39 @@ struct ContentView: View {
                     min(99, max(0, status.progress))
                 )
 
+                guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+
+                // Older servers publish both download routes at the top-level ready state.
+                // Try the outputs independently, even if one has a transient transfer failure.
+                var transferError: Error?
+                if status.isReady(.master) {
+                    do { try await fetchOutput(.master, job: job, base: base, token: token) }
+                    catch { transferError = error }
+                }
+                try Task.checkCancellation()
+                if status.whatsapp_state == "failed" {
+                    outputs.failed(.whatsapp, message: "Optimization unavailable.")
+                } else if status.isReady(.whatsapp) {
+                    do { try await fetchOutput(.whatsapp, job: job, base: base, token: token) }
+                    catch { transferError = error }
+                }
+                if let transferError { throw transferError }
+
                 switch status.state {
-
                 case "queued":
-
                     stage = "Queued"
-
                 case "processing":
-
-                    stage = status.stage ?? "Processing"
-
+                    stage = status.whatsapp_state == "processing" ? "Preparing WhatsApp copy" : status.stage ?? "Processing"
                 case "ready":
-
-                    stage = "Downloading"
-
-                    let url = try await NaiseAPI.download(
-                        job: job,
-                        base: base,
-                        token: token
-                    )
-
-                    if Task.isCancelled {
-
-                        try? FileManager.default.removeItem(
-                            at: url
-                        )
-
-                        throw CancellationError()
-                    }
-
-                    whatsappURL = nil
-                    whatsappError = nil
-                    stage = "Downloading Auto HQ"
-
-                    var autoHQ: URL?
-
-                    do {
-                        autoHQ = try await downloadAutoHQ(
-                            job: job,
-                            base: base,
-                            token: token
-                        )
-
-                    } catch {
-                        if Task.isCancelled || error is CancellationError {
-                            try? FileManager.default.removeItem(at: url)
-                            throw CancellationError()
-                        }
-
-                        whatsappError = error.localizedDescription
-                    }
-
-                    if Task.isCancelled {
-                        try? FileManager.default.removeItem(at: url)
-
-                        if let autoHQ {
-                            try? FileManager.default.removeItem(at: autoHQ)
-                        }
-
-                        throw CancellationError()
-                    }
-
-                    whatsappURL = autoHQ
-                    outputURL = url
-                    player = nil
-                    progress = 100
-                    stage = "Ready"
-                    page = 2
-
                     lastJobID = ""
                     lastJobBase = ""
-
+                    guard outputs.selected != nil else {
+                        throw NSError(domain: "Naise+", code: 422, userInfo: [
+                            NSLocalizedDescriptionKey: outputs.errors[.master] ?? "No valid video was downloaded."
+                        ])
+                    }
+                    progress = 100
+                    stage = "Ready"
                     return
 
                 case "failed":
@@ -1494,46 +1593,30 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func downloadAutoHQ(
-        job: String,
-        base: String,
-        token: String
-    ) async throws -> URL {
-
-        for attempt in 0..<3 {
-            try Task.checkCancellation()
-
-            do {
-                return try await NaiseAPI.downloadWhatsApp(
-                    job: job,
-                    base: base,
-                    token: token
-                )
-
-            } catch {
-                try Task.checkCancellation()
-
-                guard attempt < 2,
-                      isRetryableNetworkError(error) else {
-                    throw error
-                }
-
-                stage = "Retrying Auto HQ"
-
-                try await Task.sleep(
-                    for: .seconds(2 * (1 << attempt))
-                )
+    private func fetchOutput(_ variant: NaiseVariant, job: String, base: String, token: String) async throws {
+        guard outputs.files[variant] == nil, outputs.errors[variant] == nil else { return }
+        var downloaded: URL?
+        do {
+            let url: URL
+            switch variant {
+            case .master: url = try await NaiseAPI.download(job: job, base: base, token: token)
+            case .whatsapp: url = try await NaiseAPI.downloadWhatsApp(job: job, base: base, token: token)
             }
+            downloaded = url
+            let file = try await NaiseLocalOutput.inspect(url, job: job, variant: variant)
+            try Task.checkCancellation()
+            guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+            let firstOutput = outputs.selected == nil
+            outputs.accept(file)
+            if firstOutput { page = 2 }
+        } catch {
+            if let downloaded { try? FileManager.default.removeItem(at: downloaded) }
+            try Task.checkCancellation()
+            guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+            let code = (error as NSError).code
+            if isRetryableNetworkError(error) || [401, 403].contains(code) { throw error }
+            outputs.failed(variant, message: error.localizedDescription)
         }
-
-        throw NSError(
-            domain: "Naise+",
-            code: 422,
-            userInfo: [
-                NSLocalizedDescriptionKey:
-                    "Auto HQ download unavailable."
-            ]
-        )
     }
 
     @MainActor
@@ -1571,37 +1654,24 @@ struct ContentView: View {
             return
         }
 
+        if outputs.jobID != job {
+            outputs = NaiseResultFiles(jobID: job, preferred: platform == "WhatsApp" ? .whatsapp : .master)
+            clip = NaiseClipInfo()
+        }
         processing = true
         stage = "Reconnecting"
-        page = 1
-
-        defer {
-            processing = false
-        }
-
-        do {
-
-            try await poll(
-                job: job,
-                base: base,
-                token: token
-            )
-
-        } catch is CancellationError {
-
-            stage = "Interrupted"
-
-        } catch {
-
-            stage = Task.isCancelled
-                ? "Interrupted"
-                : (lastJobID.isEmpty ? "Failed" : "Interrupted")
-
-            if !Task.isCancelled {
-                failure = error.localizedDescription
+        page = outputs.selected == nil ? 1 : 2
+        activeTask = Task { @MainActor in
+            defer { processing = false }
+            do {
+                try await poll(job: job, base: base, token: token)
+            } catch {
+                stage = lastJobID.isEmpty ? "Failed" : "Interrupted"
+                if !Task.isCancelled { failure = error.localizedDescription }
             }
         }
     }
+
     @MainActor
     private func saveToPhotos(_ url: URL) async {
 
@@ -1609,11 +1679,11 @@ struct ContentView: View {
             return
         }
 
-        guard savedPath != url.path else {
+        guard !outputs.saved.contains(url) else {
             return
         }
 
-        guard resultOutputURL == url else {
+        guard outputs.selected?.url == url else {
             return
         }
 
@@ -1698,7 +1768,7 @@ struct ContentView: View {
                 return
             }
 
-            guard resultOutputURL == url else {
+            guard outputs.selected?.url == url else {
                 return
             }
 
@@ -1719,9 +1789,7 @@ struct ContentView: View {
                 )
             }
 
-            if resultOutputURL == url {
-                savedPath = url.path
-            }
+            outputs.saved.insert(url)
 
         } catch is CancellationError {
 

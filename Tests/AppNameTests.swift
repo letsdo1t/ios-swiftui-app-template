@@ -1,23 +1,143 @@
 import XCTest
-
-// To exercise your app's own code, import its module. The module name matches
-// the `name:` in project.yml (default: AppName):
-//
-//   @testable import AppName
-//
-// Then assert against your types. The self-contained tests below pass out of
-// the box so `Unit Tests (Simulator)` is green from the first commit.
+import CoreVideo
+import CoreGraphics
+@testable import AppName
 
 final class AppNameTests: XCTestCase {
-  func testArithmeticSanity() {
-    XCTAssertEqual(2 + 2, 4)
-  }
-
-  func testTapLabelPluralization() {
-    func label(_ count: Int) -> String {
-      "You tapped \(count) time\(count == 1 ? "" : "s")."
+    private func file(_ variant: NaiseVariant, job: String = "job") -> NaiseLocalOutput {
+        let master = variant == .master
+        return NaiseLocalOutput(jobID: job, variant: variant,
+            url: URL(fileURLWithPath: "/fixture/\(job)-\(variant.rawValue).mp4"),
+            width: master ? 2160 : 1080, height: master ? 3840 : 1920,
+            frameRate: master ? 60 : 59.94, bytes: master ? 21_000_000 : 9_100_000,
+            color: master ? "10-bit HLG HDR ✓" : "SDR")
     }
-    XCTAssertEqual(label(1), "You tapped 1 time.")
-    XCTAssertEqual(label(3), "You tapped 3 times.")
-  }
+
+    func testSelectedFileDeterminesMetadataAndActionURL() {
+        let master = file(.master), copy = file(.whatsapp)
+        var results = NaiseResultFiles(jobID: "job", preferred: .whatsapp)
+        results.accept(master)
+        results.accept(copy)
+        XCTAssertEqual(results.selected?.url, copy.url)
+        XCTAssertEqual(results.selected?.dimensions, "1080 × 1920")
+        XCTAssertEqual(results.selected?.frameRate, 59.94)
+        XCTAssertEqual(results.selected?.color, "SDR")
+        XCTAssertEqual(results.selected?.bytes, 9_100_000)
+        results.select(.master)
+        XCTAssertEqual(results.selected?.url, master.url)
+        XCTAssertEqual(results.selected?.dimensions, "2160 × 3840")
+        XCTAssertEqual(results.selected?.rateLabel, "60 FPS")
+        XCTAssertEqual(results.selected?.color, "10-bit HLG HDR ✓")
+        XCTAssertEqual(results.selected?.bytes, 21_000_000)
+    }
+
+    func testChoosingMasterBeforeDerivativeArrivesPreservesSelectionAndSavedState() {
+        var results = NaiseResultFiles(jobID: "job", preferred: .whatsapp)
+        let master = file(.master), copy = file(.whatsapp)
+        results.accept(master)
+        results.select(.master)
+        results.saved.insert(master.url)
+        results.accept(copy)
+        XCTAssertEqual(results.selected?.url, master.url)
+        results.select(.whatsapp)
+        XCTAssertFalse(results.saved.contains(copy.url))
+        results.select(.master)
+        XCTAssertTrue(results.saved.contains(master.url))
+    }
+
+    func testDerivativeFailureAndStaleCompletion() {
+        var results = NaiseResultFiles(jobID: "job", preferred: .whatsapp)
+        results.accept(file(.master))
+        results.failed(.whatsapp, message: "Timeout")
+        results.accept(file(.whatsapp, job: "prior"))
+        results.select(.whatsapp)
+        XCTAssertEqual(results.selected?.variant, .master)
+        XCTAssertNil(results.files[.whatsapp])
+        XCTAssertEqual(results.errors[.whatsapp], "Timeout")
+    }
+
+    func testHDRRequiresConsistentMetadataInEveryDescription() {
+        let hlg = kCVImageBufferTransferFunction_ITU_R_2100_HLG as String
+        let pq = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+        let bt709 = kCVImageBufferTransferFunction_ITU_R_709_2 as String
+        let primaries = kCVImageBufferColorPrimaries_ITU_R_2020 as String
+        let matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020 as String
+        func sample(_ transfer: String?, _ bits: Int?, _ p: String?, _ m: String?,
+                    _ config: Data? = nil) -> NaiseLocalOutput.ColorEvidence {
+            .init(transfer: transfer, primaries: p, matrix: m, componentDepth: bits, hevcConfig: config)
+        }
+        let good = sample(hlg, 10, primaries, matrix)
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([good, good]), "10-bit HLG HDR ✓")
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([sample(pq, 10, primaries, matrix)]), "10-bit PQ HDR ✓")
+        for partial in [sample(hlg, nil, primaries, matrix), sample(hlg, 8, primaries, matrix),
+                        sample(hlg, 10, nil, matrix), sample(hlg, 10, primaries, "wrong"),
+                        sample(nil, nil, nil, nil), sample(bt709, 10, primaries, matrix),
+                        sample(pq, 10, primaries, matrix)] {
+            XCTAssertEqual(NaiseLocalOutput.colorLabel([good, partial]), "HDR unverified")
+        }
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([sample(hlg, nil, nil, nil)]), "HDR unverified")
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([sample(bt709, 8, nil, nil)]), "SDR")
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([]), "Color info unavailable")
+        XCTAssertEqual(NaiseLocalOutput.colorLabel([sample(nil, 10, primaries, matrix)]), "Color info unavailable")
+
+        var config = Data(repeating: 0, count: 23)
+        config[0] = 1
+        config[17] = 0xFA
+        config[18] = 0xFA
+        XCTAssertTrue(sample(hlg, nil, primaries, matrix, config).confirmsTenBits)
+        XCTAssertFalse(sample(hlg, 8, primaries, matrix, config).confirmsTenBits)
+        config[18] = 0xF8
+        XCTAssertFalse(sample(hlg, 10, primaries, matrix, config).confirmsTenBits)
+        XCTAssertFalse(sample(hlg, 10, primaries, matrix, Data()).confirmsTenBits)
+    }
+
+    func testActionRechecksReadabilityAfterRemovalAndOnRetry() throws {
+        let directory = FileManager.default.temporaryDirectory
+        let url = directory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertFalse(NaiseLocalOutput.isReadableVideoFile(directory))
+        XCTAssertFalse(NaiseLocalOutput.isReadableVideoFile(url))
+        try Data([1]).write(to: url)
+        XCTAssertTrue(NaiseLocalOutput.isReadableVideoFile(url))
+        try FileManager.default.removeItem(at: url)
+        XCTAssertFalse(NaiseLocalOutput.isReadableVideoFile(url))
+        try Data().write(to: url)
+        XCTAssertFalse(NaiseLocalOutput.isReadableVideoFile(url))
+        try Data([2]).write(to: url)
+        XCTAssertTrue(NaiseLocalOutput.isReadableVideoFile(url))
+    }
+
+    func testEarlyMasterAndLegacyStatusDecoding() throws {
+        func decode(_ text: String) throws -> NaiseJobStatus {
+            try JSONDecoder().decode(NaiseJobStatus.self, from: Data(text.utf8))
+        }
+        let early = try decode(#"{"state":"processing","progress":99,"master_state":"ready","whatsapp_state":"processing"}"#)
+        XCTAssertTrue(early.isReady(.master))
+        XCTAssertFalse(early.isReady(.whatsapp))
+        let partial = try decode(#"{"state":"ready","progress":100,"master_state":"ready","whatsapp_state":"failed"}"#)
+        XCTAssertTrue(partial.isReady(.master))
+        XCTAssertFalse(partial.isReady(.whatsapp))
+        let legacy = try decode(#"{"state":"ready","progress":100}"#)
+        XCTAssertTrue(legacy.isReady(.master))
+        XCTAssertTrue(legacy.isReady(.whatsapp))
+    }
+
+    func testPortraitRotationAndNonWidescreenDimensions() {
+        let portrait = NaiseLocalOutput.displayBounds(
+            size: CGSize(width: 3840, height: 2160),
+            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 2160, ty: 0))
+        XCTAssertEqual(portrait.size, CGSize(width: 2160, height: 3840))
+        let fourByThree = CGSize(width: 1440, height: 1080)
+        XCTAssertEqual(NaiseLocalOutput.displayBounds(size: fourByThree, transform: .identity).size, fourByThree)
+    }
+
+    func testMissingLocalFileCannotBecomeAnOutput() async {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            _ = try await NaiseLocalOutput.inspect(missing, job: "job", variant: .master)
+            XCTFail("Missing file accepted")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+        }
+    }
 }
