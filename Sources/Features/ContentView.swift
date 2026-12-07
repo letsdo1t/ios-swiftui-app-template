@@ -755,7 +755,7 @@ struct ContentView: View {
 
     // MARK: Home
     private var homeScreen: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 playBadge
                 Spacer(minLength: 0)
@@ -883,9 +883,9 @@ struct ContentView: View {
     }
 
     private var enhanceScreen: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 7) {
             header("Enhance")
-            playerFrame(height: 150, radius: 24)
+            playerFrame(height: 125, radius: 24)
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(accent)
                 Text("Enhancement Settings").font(.system(size: 16, weight: .semibold))
@@ -1136,13 +1136,13 @@ struct ContentView: View {
         let file = outputs.selected
         let saved = file.map { outputs.saved.contains($0.url) } ?? false
 
-        return VStack(spacing: 16) {
+        return VStack(spacing: 10) {
             header("Result")
 
             if let file {
                 VideoPlayer(player: player)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 360)
+                    .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 
                 glassButton(
@@ -1160,15 +1160,13 @@ struct ContentView: View {
                 }
                 .disabled(isSavingToPhotos)
             } else {
-                playerFrame(height: 360, radius: 24)
+                playerFrame(height: 260, radius: 24)
 
                 glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
                     .disabled(true)
                 metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
                     .disabled(true)
             }
-
-            Spacer(minLength: 8)
         }
         .onAppear {
             if let file {
