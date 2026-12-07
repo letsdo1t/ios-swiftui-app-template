@@ -57,7 +57,7 @@ struct NaiseLocalOutput {
     let bytes: Int64
     let color: String
 
-    var dimensions: String { "\(width) Ã— \(height)" }
+    var dimensions: String { "\(width) × \(height)" }
     var rateLabel: String {
         guard frameRate.isFinite, frameRate > 0 else { return "Unavailable" }
         return frameRate.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
@@ -113,7 +113,7 @@ struct NaiseLocalOutput {
                 $0.primaries == kCVImageBufferColorPrimaries_ITU_R_2020 as String &&
                 $0.matrix == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String
             }
-            if verified { return hdr.transfer == hlg ? "10-bit HLG HDR âœ“" : "10-bit PQ HDR âœ“" }
+            if verified { return hdr.transfer == hlg ? "10-bit HLG HDR ✓" : "10-bit PQ HDR ✓" }
             return "HDR unverified"
         }
         guard let first = evidence.first?.transfer,
@@ -196,7 +196,7 @@ private struct NaiseClipInfo {
     var fps: Double = 0
     var duration: Double = 0
     var aspectRatio: CGFloat { width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : 16.0 / 9.0 }
-    var label: String { "\(width)Ã—\(height) Â· \(Int(fps.rounded())) FPS Â· \(Int(duration.rounded()))s" }
+    var label: String { "\(width)×\(height) · \(Int(fps.rounded())) FPS · \(Int(duration.rounded()))s" }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
 private struct NaiseShareSheet: UIViewControllerRepresentable {
@@ -299,6 +299,24 @@ private final class NaiseNetworkDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private final class NaiseUploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+    let onProgress: (Int64, Int64) -> Void
+
+    init(onProgress: @escaping (Int64, Int64) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        onProgress(totalBytesSent, totalBytesExpectedToSend)
+    }
+}
+
 private enum NaiseAPI {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -347,7 +365,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, resolution: String, fps: Int, base: String, token: String) async throws -> String {
+    static func upload(video: URL, resolution: String, fps: Int, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let boundary = "Naise-\(UUID().uuidString)"
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -370,7 +388,8 @@ private enum NaiseAPI {
         try output.synchronize()
         var req = try request("process", base: base, token: token, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: req, fromFile: path)
+        let progressDelegate = NaiseUploadProgressDelegate(onProgress: onProgress)
+        let (data, response) = try await session.upload(for: req, fromFile: path, delegate: progressDelegate)
         try validated(response, data: data, expected: 202)
         return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
     }
@@ -681,7 +700,7 @@ struct ContentView: View {
                     ProgressView(value: Double(progress), total: 100)
                         .tint(accent)
                         .frame(maxWidth: 200)
-                    Text("\(stage) Â· \(progress)%")
+                    Text("\(stage) · \(progress)%")
                         .font(.system(size: 13))
                         .foregroundStyle(secondary)
                 }
@@ -771,9 +790,9 @@ struct ContentView: View {
 
             surface(radius: 20) {
                 statTriple([
-                    ("timer", inputURL == nil ? "â€”" : mmss(clip.duration), "Duration"),
-                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "â€”" : "\(clip.width) Ã— \(clip.height)", "Resolution"),
-                    ("square.stack.3d.up", inputURL == nil ? "â€”" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
+                    ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
+                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
+                    ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
                 ])
             }
 
@@ -832,7 +851,7 @@ struct ContentView: View {
                 }
                 if processing {
                     ProgressView(value: Double(progress), total: 100).tint(accent)
-                    Text("\(stage) Â· \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
+                    Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
                 } else {
                     ForEach(["Upscale & add detail", "Reduce noise & clean artifacts", "Improve color & dynamic range"], id: \.self) { line in
                         HStack(spacing: 12) {
@@ -895,9 +914,9 @@ struct ContentView: View {
             } else {
                 metalButton("Enhance & Export", symbol: "sparkles") {
                     if inputURL == nil {
-                        failure = "Import a video first (Home â†’ Import Video)."
+                        failure = "Import a video first (Home → Import Video)."
                     } else if serverURL.isEmpty {
-                        failure = "Add your HTTPS tunnel URL in Settings (â€¢â€¢â€¢) to export."
+                        failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
                         settings = true
                     } else {
                         beginProcessing()
@@ -916,7 +935,7 @@ struct ContentView: View {
                     .animation(.easeOut(duration: 0.4), value: progress)
                 HStack(spacing: 8) {
                     ProgressView().tint(onMetal)
-                    Text("Enhancingâ€¦ \(progress)%").font(.system(size: 15, weight: .semibold))
+                    Text("\(stage) \(progress)%").font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundStyle(onMetal)
                 .frame(maxWidth: .infinity)
@@ -947,7 +966,7 @@ struct ContentView: View {
                 subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
             }
         } else {
-            subtitle = processing ? "Processing \(progress)% Â· \(stage)" : "Your result will appear here after export."
+            subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
         }
         return surface(radius: 28) {
             VStack(spacing: 7) {
@@ -981,11 +1000,11 @@ struct ContentView: View {
     private func qualityValue(active: Bool) -> some View {
         if active {
             (Text(String(format: "%.1f", scaleGain)).font(.system(size: 34, weight: .semibold))
-                + Text("Ã—").font(.system(size: 26, weight: .semibold)))
+                + Text("×").font(.system(size: 26, weight: .semibold)))
                 .lineLimit(1)
                 .fixedSize()
         } else {
-            Text("â€”").font(.system(size: 34, weight: .semibold))
+            Text("—").font(.system(size: 34, weight: .semibold))
         }
     }
 
@@ -1039,7 +1058,7 @@ struct ContentView: View {
         guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else { return false }
         outputs.select(file.variant)
         guard NaiseLocalOutput.isReadableVideoFile(file.url) else {
-            failure = "This copy canâ€™t be opened. Try again or choose another available output."
+            failure = "This copy can’t be opened. Try again or choose another available output."
             return false
         }
         return true
@@ -1062,7 +1081,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
                                 .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            Text(file.map { "\($0.dimensions) Â· \($0.rateLabel) Â· \($0.sizeLabel)" }
+                            Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" }
                                  ?? "Process a clip to enable sharing")
                                 .font(.system(size: 13))
                                 .foregroundStyle(secondary)
@@ -1357,9 +1376,20 @@ struct ContentView: View {
                     resolution: selectedResolution,
                     fps: 60,
                     base: base,
-                    token: token
+                    token: token,
+                    onProgress: { sent, total in
+                        let percent = total > 0
+                            ? Int(Double(sent) / Double(total) * 20.0)
+                            : 0
+                        Task { @MainActor in
+                            progress = max(progress, min(20, percent))
+                            stage = "Uploading"
+                        }
+                    }
                 )
 
+                progress = max(progress, 20)
+                stage = "Loading job"
                 outputs = NaiseResultFiles(jobID: job, preferred: preferred)
                 lastJobID = job
                 lastJobBase = base
@@ -1475,10 +1505,9 @@ struct ContentView: View {
 
                 try Task.checkCancellation()
 
-                progress = max(
-                    progress,
-                    min(99, max(0, status.progress))
-                )
+                let serverProgress = min(100, max(0, status.progress))
+                let overallProgress = 20 + Int(Double(serverProgress) * 0.79)
+                progress = max(progress, min(99, overallProgress))
 
                 guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
 
