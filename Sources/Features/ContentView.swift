@@ -787,7 +787,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 8) {
-                PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
+                PhotosPicker(selection: $selected, matching: .videos, preferredItemEncoding: .current) { toolTile("arrow.triangle.2.circlepath", "Replace") }
                     .buttonStyle(.plain).disabled(inputURL == nil || processing)
                 Button { failure = "Trim is not available yet; source video has not been changed." } label: { toolTile("scissors", "Trim") }
                     .buttonStyle(.plain).disabled(inputURL == nil || processing)
@@ -815,7 +815,7 @@ struct ContentView: View {
                 }
             }
 
-            PhotosPicker(selection: $selected, matching: .videos) {
+            PhotosPicker(selection: $selected, matching: .videos, preferredItemEncoding: .current) {
                 metalLabel("Import Video", symbol: "plus")
             }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
         }
