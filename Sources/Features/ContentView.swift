@@ -195,7 +195,12 @@ private struct NaiseClipInfo {
     var height = 0
     var fps: Double = 0
     var duration: Double = 0
+    var originalBytes: Int64 = 0
     var aspectRatio: CGFloat { width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : 16.0 / 9.0 }
+    var originalSizeLabel: String {
+        guard originalBytes > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)
+    }
     var label: String { "\(width)×\(height) · \(Int(fps.rounded())) FPS · \(Int(duration.rounded()))s" }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
@@ -731,13 +736,13 @@ struct ContentView: View {
 
     private func statTriple(_ values: [(String, String, String)]) -> some View {
         HStack(spacing: 0) {
-            ForEach(0..<3, id: \.self) { i in
+            ForEach(values.indices, id: \.self) { i in
                 VStack(spacing: 3) {
                     Image(systemName: values[i].0).font(.system(size: 18)).foregroundStyle(secondary).frame(height: 22)
                     Text(values[i].1).font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6).frame(height: 22)
                     Text(values[i].2).font(.system(size: 13)).foregroundStyle(secondary).frame(height: 18)
                 }.frame(maxWidth: .infinity)
-                if i < 2 { Rectangle().fill(secondary.opacity(0.25)).frame(width: 1, height: 48) }
+                if i < values.count - 1 { Rectangle().fill(secondary.opacity(0.25)).frame(width: 1, height: 48) }
             }
         }.padding(.vertical, 14).padding(.horizontal, 6)
     }
@@ -757,7 +762,7 @@ struct ContentView: View {
     private var homeScreen: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                playBadge
+                Color.clear.frame(width: 64, height: 52)
                 Spacer(minLength: 0)
                 Button { settings = true } label: {
                     HStack(spacing: 6) {
@@ -781,23 +786,33 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            playerFrame(height: 294).frame(width: 165).frame(maxWidth: .infinity)
-
             HStack(spacing: 8) {
                 PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
-                    .buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
+                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
                 Button { failure = "Trim is not available yet; source video has not been changed." } label: { toolTile("scissors", "Trim") }
-                    .buttonStyle(.plain)
-                Button { if inputURL == nil { failure = "Import a video first." } else { showInfo = true } } label: { toolTile("info.circle", "Details") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
+                Button { showInfo = true } label: { toolTile("info.circle", "Details") }
+                    .buttonStyle(.plain).disabled(inputURL == nil)
             }
 
             surface(radius: 20) {
-                statTriple([
-                    ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
-                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
-                    ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
-                ])
+                VStack(spacing: 0) {
+                    HStack {
+                        Image(systemName: "doc.zipper").foregroundStyle(secondary)
+                        Text("Original Size").font(.system(size: 13)).foregroundStyle(secondary)
+                        Spacer()
+                        Text(inputURL == nil ? "—" : clip.originalSizeLabel)
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 13)
+                    statTriple([
+                        ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
+                        ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
+                        ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
+                    ])
+                }
             }
 
             PhotosPicker(selection: $selected, matching: .videos) {
@@ -1299,12 +1314,20 @@ struct ContentView: View {
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
             let rate = try await track.load(.nominalFrameRate)
             let duration = try await asset.load(.duration)
+            let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let originalBytes = (fileAttributes[.size] as? NSNumber)?.int64Value,
+                  originalBytes > 0 else {
+                throw NSError(domain: "Naise+", code: 5,
+                              userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
+            }
             guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
 
-            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)), fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)))
+            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
+                                 fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)),
+                                 originalBytes: originalBytes)
             outputs = NaiseResultFiles()
             inputURL = url; player = nil; progress = 0; stage = "Ready"
             page = 1
