@@ -57,7 +57,7 @@ struct NaiseLocalOutput {
     let bytes: Int64
     let color: String
 
-    var dimensions: String { "\(width) × \(height)" }
+    var dimensions: String { "\(width) Ã— \(height)" }
     var rateLabel: String {
         guard frameRate.isFinite, frameRate > 0 else { return "Unavailable" }
         return frameRate.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
@@ -113,7 +113,7 @@ struct NaiseLocalOutput {
                 $0.primaries == kCVImageBufferColorPrimaries_ITU_R_2020 as String &&
                 $0.matrix == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String
             }
-            if verified { return hdr.transfer == hlg ? "10-bit HLG HDR ✓" : "10-bit PQ HDR ✓" }
+            if verified { return hdr.transfer == hlg ? "10-bit HLG HDR âœ“" : "10-bit PQ HDR âœ“" }
             return "HDR unverified"
         }
         guard let first = evidence.first?.transfer,
@@ -196,7 +196,7 @@ private struct NaiseClipInfo {
     var fps: Double = 0
     var duration: Double = 0
     var aspectRatio: CGFloat { width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : 16.0 / 9.0 }
-    var label: String { "\(width)×\(height) · \(Int(fps.rounded())) FPS · \(Int(duration.rounded()))s" }
+    var label: String { "\(width)Ã—\(height) Â· \(Int(fps.rounded())) FPS Â· \(Int(duration.rounded()))s" }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
 private struct NaiseShareSheet: UIViewControllerRepresentable {
@@ -681,7 +681,7 @@ struct ContentView: View {
                     ProgressView(value: Double(progress), total: 100)
                         .tint(accent)
                         .frame(maxWidth: 200)
-                    Text("\(stage) · \(progress)%")
+                    Text("\(stage) Â· \(progress)%")
                         .font(.system(size: 13))
                         .foregroundStyle(secondary)
                 }
@@ -771,9 +771,9 @@ struct ContentView: View {
 
             surface(radius: 20) {
                 statTriple([
-                    ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
-                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
-                    ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
+                    ("timer", inputURL == nil ? "â€”" : mmss(clip.duration), "Duration"),
+                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "â€”" : "\(clip.width) Ã— \(clip.height)", "Resolution"),
+                    ("square.stack.3d.up", inputURL == nil ? "â€”" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
                 ])
             }
 
@@ -832,7 +832,7 @@ struct ContentView: View {
                 }
                 if processing {
                     ProgressView(value: Double(progress), total: 100).tint(accent)
-                    Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
+                    Text("\(stage) Â· \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
                 } else {
                     ForEach(["Upscale & add detail", "Reduce noise & clean artifacts", "Improve color & dynamic range"], id: \.self) { line in
                         HStack(spacing: 12) {
@@ -895,9 +895,9 @@ struct ContentView: View {
             } else {
                 metalButton("Enhance & Export", symbol: "sparkles") {
                     if inputURL == nil {
-                        failure = "Import a video first (Home → Import Video)."
+                        failure = "Import a video first (Home â†’ Import Video)."
                     } else if serverURL.isEmpty {
-                        failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
+                        failure = "Add your HTTPS tunnel URL in Settings (â€¢â€¢â€¢) to export."
                         settings = true
                     } else {
                         beginProcessing()
@@ -916,7 +916,7 @@ struct ContentView: View {
                     .animation(.easeOut(duration: 0.4), value: progress)
                 HStack(spacing: 8) {
                     ProgressView().tint(onMetal)
-                    Text("Enhancing… \(progress)%").font(.system(size: 15, weight: .semibold))
+                    Text("Enhancingâ€¦ \(progress)%").font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundStyle(onMetal)
                 .frame(maxWidth: .infinity)
@@ -947,7 +947,7 @@ struct ContentView: View {
                 subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
             }
         } else {
-            subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
+            subtitle = processing ? "Processing \(progress)% Â· \(stage)" : "Your result will appear here after export."
         }
         return surface(radius: 28) {
             VStack(spacing: 7) {
@@ -981,11 +981,11 @@ struct ContentView: View {
     private func qualityValue(active: Bool) -> some View {
         if active {
             (Text(String(format: "%.1f", scaleGain)).font(.system(size: 34, weight: .semibold))
-                + Text("×").font(.system(size: 26, weight: .semibold)))
+                + Text("Ã—").font(.system(size: 26, weight: .semibold)))
                 .lineLimit(1)
                 .fixedSize()
         } else {
-            Text("—").font(.system(size: 34, weight: .semibold))
+            Text("â€”").font(.system(size: 34, weight: .semibold))
         }
     }
 
@@ -1039,7 +1039,7 @@ struct ContentView: View {
         guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else { return false }
         outputs.select(file.variant)
         guard NaiseLocalOutput.isReadableVideoFile(file.url) else {
-            failure = "This copy can’t be opened. Try again or choose another available output."
+            failure = "This copy canâ€™t be opened. Try again or choose another available output."
             return false
         }
         return true
@@ -1062,7 +1062,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
                                 .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" }
+                            Text(file.map { "\($0.dimensions) Â· \($0.rateLabel) Â· \($0.sizeLabel)" }
                                  ?? "Process a clip to enable sharing")
                                 .font(.system(size: 13))
                                 .foregroundStyle(secondary)
@@ -1100,32 +1100,36 @@ struct ContentView: View {
     private var resultScreen: some View {
         let file = outputs.selected
         let saved = file.map { outputs.saved.contains($0.url) } ?? false
-        return VStack(spacing: 10) {
+
+        return VStack(spacing: 16) {
             header("Result")
-            statusCard(done: file != nil, saved: saved)
-            qualityCard(done: file != nil)
-            HStack(spacing: 8) {
-                resultTile(symbol: "sparkles.tv", value: file?.dimensions ?? "—", caption: "Resolution", small: file?.color)
-                resultTile(symbol: "square.stack.3d.up", value: file?.rateLabel ?? "—", caption: "Frame Rate")
-                resultTile(symbol: "externaldrive", value: file?.sizeLabel ?? "—", caption: "File Size")
-            }
-            resultFileRow(file)
+            Spacer(minLength: 20)
+
             if let file {
-                metalButton(file.variant == .master ? "Share Master" : "Share WhatsApp", symbol: "square.and.arrow.up") {
-                    guard validateResultAction(file) else { return }
-                    shareItem = NaiseShareItem(url: file.url)
-                }.disabled(isSavingToPhotos)
-                glassButton(isSavingToPhotos ? "Saving..." : saved ? "Saved to Photos ✓" : "Save to Photos", symbol: "square.and.arrow.down") {
+                glassButton(
+                    isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
+                    symbol: "square.and.arrow.down"
+                ) {
                     outputs.select(file.variant)
                     Task { await saveToPhotos(file.url) }
-                }.disabled(saved || isSavingToPhotos)
+                }
+                .disabled(saved || isSavingToPhotos)
+
+                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
+                    guard validateResultAction(file) else { return }
+                    shareItem = NaiseShareItem(url: file.url)
+                }
+                .disabled(isSavingToPhotos)
             } else {
-                metalButton("Go to Enhance", symbol: "sparkles") { page = 1 }
-                glassButton("Save to Photos", symbol: "square.and.arrow.down") {}.disabled(true).opacity(0.55)
+                glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
+                    .disabled(true)
+                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
+                    .disabled(true)
             }
+
+            Spacer(minLength: 20)
         }
     }
-
     private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: 4 * sx, y: 52 * sy))
