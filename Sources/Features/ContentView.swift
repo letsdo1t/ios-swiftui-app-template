@@ -781,7 +781,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            playerFrame(height: 170)
+            playerFrame(height: 294).frame(width: 165).frame(maxWidth: .infinity)
 
             HStack(spacing: 8) {
                 PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
@@ -819,7 +819,7 @@ struct ContentView: View {
                 trailing()
             }
             .padding(.horizontal, 14)
-            .frame(height: 58)
+            .frame(height: 50)
         }
     }
 
@@ -846,8 +846,8 @@ struct ContentView: View {
 
     private var aiEnhancementCard: some View {
         surface(radius: 20) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
                     Image(systemName: "sparkles").font(.system(size: 18)).frame(width: 24)
                     Text("AI Enhancement").font(.system(size: 16, weight: .semibold))
                     Spacer(minLength: 0)
@@ -870,20 +870,20 @@ struct ContentView: View {
                     Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
                 } else {
                     ForEach(["Upscale & add detail", "Reduce noise & clean artifacts", "Improve color & dynamic range"], id: \.self) { line in
-                        HStack(spacing: 12) {
+                        HStack(spacing: 8) {
                             Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).frame(width: 24)
-                            Text(line).font(.system(size: 14))
+                            Text(line).font(.system(size: 12))
                         }
                         .opacity(aiEnhance ? 1 : 0.4)
                     }
                 }
             }
-            .padding(14)
+            .padding(10)
         }
     }
 
     private var enhanceScreen: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 5) {
             header("Enhance")
             playerFrame(height: 125, radius: 24)
             HStack(spacing: 8) {
@@ -1142,7 +1142,7 @@ struct ContentView: View {
             if let file {
                 VideoPlayer(player: player)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 260)
+                    .frame(height: 430)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 
                 glassButton(
@@ -1160,7 +1160,7 @@ struct ContentView: View {
                 }
                 .disabled(isSavingToPhotos)
             } else {
-                playerFrame(height: 260, radius: 24)
+                playerFrame(height: 430, radius: 24)
 
                 glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
                     .disabled(true)
