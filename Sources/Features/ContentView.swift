@@ -365,7 +365,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, resolution: String, fps: Int, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, resolution: String, fps: Int, hdrMode: String, vividMode: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let boundary = "Naise-\(UUID().uuidString)"
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -378,6 +378,8 @@ private enum NaiseAPI {
         }
         try field("resolution", resolution)
         try field("fps", String(fps))
+        try field("hdr_mode", hdrMode)
+        try field("vivid_mode", vividMode)
         try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"input.mov\"\r\nContent-Type: application/octet-stream\r\n\r\n")
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
@@ -498,6 +500,8 @@ struct ContentView: View {
     @State private var platform = "WhatsApp"
     @State private var resolution = "4K"
     @State private var aiEnhance = true
+    @State private var hdrEnabled = true
+    @State private var vividEnabled = true
     @State private var page = 0
     @State private var processing = false
     @State private var progress = 0
@@ -849,6 +853,18 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                     Toggle("", isOn: $aiEnhance).labelsHidden().toggleStyle(NaiseToggleStyle())
                 }
+                HStack {
+                    Text("HDR").font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    Toggle("", isOn: $hdrEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
+                }
+                .disabled(processing)
+                HStack {
+                    Text("Vivid").font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    Toggle("", isOn: $vividEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
+                }
+                .disabled(processing)
                 if processing {
                     ProgressView(value: Double(progress), total: 100).tint(accent)
                     Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
@@ -1122,9 +1138,13 @@ struct ContentView: View {
 
         return VStack(spacing: 16) {
             header("Result")
-            Spacer(minLength: 20)
 
             if let file {
+                VideoPlayer(player: player)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 360)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
                 glassButton(
                     isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
                     symbol: "square.and.arrow.down"
@@ -1140,13 +1160,23 @@ struct ContentView: View {
                 }
                 .disabled(isSavingToPhotos)
             } else {
+                playerFrame(height: 360, radius: 24)
+
                 glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
                     .disabled(true)
                 metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
                     .disabled(true)
             }
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 8)
+        }
+        .onAppear {
+            if let file {
+                player = AVPlayer(url: file.url)
+            }
+        }
+        .onDisappear {
+            player?.pause()
         }
     }
     private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
@@ -1360,6 +1390,8 @@ struct ContentView: View {
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
         let selectedResolution = resolution
+        let selectedHdrMode = hdrEnabled ? "on" : "off"
+        let selectedVividMode = vividEnabled ? "on" : "off"
 
         activeTask = Task { @MainActor in
 
@@ -1375,6 +1407,8 @@ struct ContentView: View {
                     video: inputURL,
                     resolution: selectedResolution,
                     fps: 60,
+                    hdrMode: selectedHdrMode,
+                    vividMode: selectedVividMode,
                     base: base,
                     token: token,
                     onProgress: { sent, total in
