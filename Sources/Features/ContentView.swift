@@ -31,6 +31,8 @@ private struct NaiseJobCreated: Decodable { let job_id: String }
 struct NaiseJobStatus: Decodable {
     let master_state: String?
     let whatsapp_state: String?
+    let whatsapp_hdr: Bool?
+    let whatsapp_fallback: Bool?
     let state: String
     let progress: Int
     let stage: String?
@@ -201,11 +203,7 @@ private struct NaiseClipInfo {
         guard originalBytes > 0 else { return "—" }
         return ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)
     }
-    var frameRateLabel: String {
-        guard fps.isFinite, fps > 0 else { return "—" }
-        return fps.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
-    }
-    var label: String { "\(width)×\(height) · \(frameRateLabel) · \(Int(duration.rounded()))s" }
+    var label: String { "\(width)×\(height) · \(Int(fps.rounded())) FPS · \(Int(duration.rounded()))s" }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
 private struct NaiseShareSheet: UIViewControllerRepresentable {
@@ -374,7 +372,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, resolution: String, fps: Int, hdrMode: String, vividMode: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, resolution: String, fps: Int, hdrMode: String, vividMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let boundary = "Naise-\(UUID().uuidString)"
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -389,6 +387,7 @@ private enum NaiseAPI {
         try field("fps", String(fps))
         try field("hdr_mode", hdrMode)
         try field("vivid_mode", vividMode)
+        try field("platform", platform)
         try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"input.mov\"\r\nContent-Type: application/octet-stream\r\n\r\n")
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
@@ -508,9 +507,9 @@ struct ContentView: View {
     @State private var clip = NaiseClipInfo()
     @State private var platform = "WhatsApp"
     @State private var resolution = "4K"
-    @State private var aiEnhance = true
-    @State private var hdrEnabled = true
-    @State private var vividEnabled = true
+    @State private var aiEnhance = false
+    @State private var hdrEnabled = false
+    @State private var vividEnabled = false
     @State private var page = 0
     @State private var processing = false
     @State private var progress = 0
@@ -521,12 +520,8 @@ struct ContentView: View {
     @State private var isSavingToPhotos = false
     @State private var player: AVPlayer?
     @State private var activeTask: Task<Void, Never>?
+    @State private var showInfo = false
     @State private var showResultPlayer = false
-    @State private var showTrimEditor = false
-    @State private var trimStart: Double = 0
-    @State private var trimEnd: Double = 0
-    @State private var isTrimming = false
-    @State private var trimPlayer: AVPlayer?
     @State private var split: CGFloat = 0.5
     @State private var chartDrawn: CGFloat = 0
     @State private var badgePop = false
@@ -575,15 +570,12 @@ struct ContentView: View {
                     .presentationDetents([.large])
             }
         }
-        .sheet(isPresented: $showTrimEditor, onDismiss: {
-            trimPlayer?.pause()
-            trimPlayer = nil
-        }) {
-            trimEditor
-        }
         .alert("Naise+", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) { failure = nil }
         } message: { Text(failure ?? "") }
+        .alert("Video Details", isPresented: $showInfo) {
+            Button("OK", role: .cancel) { }
+        } message: { Text(clip.label) }
         .task {
             serverToken = NaiseKeychain.loadAndMigrate()
             await resumeJobIfNeeded()
@@ -797,11 +789,13 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 10) {
-                PhotosPicker(selection: $selected, matching: .videos, preferredItemEncoding: .current) { toolTile("arrow.triangle.2.circlepath", "Replace") }
-                    .buttonStyle(.plain).disabled(inputURL == nil || processing || isTrimming)
-                Button { openTrimEditor() } label: { toolTile("scissors", "Trim") }
-                    .buttonStyle(.plain).disabled(inputURL == nil || processing || isTrimming || clip.duration < 0.4)
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
+                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
+                Button { failure = "Trim is not available yet; source video has not been changed." } label: { toolTile("scissors", "Trim") }
+                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
+                Button { showInfo = true } label: { toolTile("info.circle", "Details") }
+                    .buttonStyle(.plain).disabled(inputURL == nil)
             }
 
             surface(radius: 20) {
@@ -819,180 +813,14 @@ struct ContentView: View {
                     statTriple([
                         ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
                         ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
-                        ("square.stack.3d.up", inputURL == nil ? "—" : clip.frameRateLabel, "Frame Rate")
+                        ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
                     ])
                 }
             }
 
-            PhotosPicker(selection: $selected, matching: .videos, preferredItemEncoding: .current) {
+            PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
             }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
-        }
-    }
-
-    // MARK: Trim
-    private var trimEditor: some View {
-        NavigationStack {
-            VStack(spacing: 18) {
-                if let trimPlayer {
-                    VideoPlayer(player: trimPlayer)
-                        .frame(maxHeight: 280)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Start")
-                        Spacer()
-                        Text(trimStart.formatted(.number.precision(.fractionLength(1))) + "s")
-                            .monospacedDigit()
-                    }
-                    Slider(value: $trimStart, in: 0...max(0.1, trimEnd - 0.2), step: 0.1)
-                    HStack {
-                        Text("End")
-                        Spacer()
-                        Text(trimEnd.formatted(.number.precision(.fractionLength(1))) + "s")
-                            .monospacedDigit()
-                    }
-                    Slider(value: $trimEnd, in: min(clip.duration, trimStart + 0.2)...max(0.2, clip.duration), step: 0.1)
-                    Text("Selected duration: \(max(0, trimEnd - trimStart).formatted(.number.precision(.fractionLength(1))))s")
-                        .font(.footnote)
-                        .foregroundStyle(secondary)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    Task { await applyTrim() }
-                } label: {
-                    if isTrimming {
-                        ProgressView().tint(onMetal).frame(maxWidth: .infinity).frame(height: 50)
-                    } else {
-                        metalLabel("Apply Trim", symbol: "scissors")
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isTrimming || trimEnd - trimStart < 0.2 || trimEnd > clip.duration)
-            }
-            .padding(20)
-            .navigationTitle("Trim Video")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showTrimEditor = false }
-                        .disabled(isTrimming)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        if let trimPlayer {
-                            trimPlayer.seek(to: CMTime(seconds: trimStart, preferredTimescale: 600))
-                            trimPlayer.play()
-                        }
-                    } label: { Image(systemName: "play.fill") }
-                    .disabled(isTrimming)
-                }
-            }
-            .onChange(of: trimStart) { _, value in
-                if trimEnd - value < 0.2 { trimEnd = min(clip.duration, value + 0.2) }
-            }
-            .onChange(of: trimEnd) { _, value in
-                if value - trimStart < 0.2 { trimStart = max(0, value - 0.2) }
-            }
-        }
-        .presentationDetents([.large])
-    }
-
-    @MainActor private func openTrimEditor() {
-        guard let inputURL, !processing, !isTrimming, clip.duration >= 0.4 else { return }
-        trimStart = 0
-        trimEnd = clip.duration
-        trimPlayer = AVPlayer(url: inputURL)
-        showTrimEditor = true
-    }
-
-    @MainActor private func applyTrim() async {
-        guard let sourceURL = inputURL, !isTrimming else { return }
-        let start = max(0, trimStart)
-        let end = min(clip.duration, trimEnd)
-        guard end - start >= 0.2 else {
-            failure = "Choose a trim range of at least 0.2 seconds."
-            return
-        }
-        isTrimming = true
-        trimPlayer?.pause()
-        defer { isTrimming = false }
-
-        let asset = AVURLAsset(url: sourceURL)
-        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
-            failure = "This video cannot be trimmed with the current export settings."
-            return
-        }
-        // Keep the compressed source streams untouched where AVFoundation supports
-        // passthrough. Prefer MOV for HEVC/HDR; fall back only to a supported container.
-        let supportedTypes = exporter.supportedFileTypes
-        let outputType: AVFileType
-        let outputExtension: String
-        if supportedTypes.contains(.mov) {
-            outputType = .mov
-            outputExtension = "mov"
-        } else if supportedTypes.contains(.mp4) {
-            outputType = .mp4
-            outputExtension = "mp4"
-        } else {
-            failure = "This video format does not support a compatible passthrough trim. Original video is unchanged."
-            return
-        }
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NaiseTrim-\(UUID().uuidString)")
-            .appendingPathExtension(outputExtension)
-        exporter.outputURL = outputURL
-        exporter.outputFileType = outputType
-        exporter.timeRange = CMTimeRange(
-            start: CMTime(seconds: start, preferredTimescale: 600),
-            duration: CMTime(seconds: end - start, preferredTimescale: 600)
-        )
-        exporter.shouldOptimizeForNetworkUse = true
-
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                exporter.exportAsynchronously {
-                    if exporter.status == .completed {
-                        continuation.resume()
-                    } else {
-                        continuation.resume(throwing: exporter.error ?? NSError(
-                            domain: "NaiseTrim", code: Int(exporter.status.rawValue),
-                            userInfo: [NSLocalizedDescriptionKey: "Video trim export failed."]
-                        ))
-                    }
-                }
-            }
-            let trimmedAsset = AVURLAsset(url: outputURL)
-            guard let track = try await trimmedAsset.loadTracks(withMediaType: .video).first else {
-                throw NSError(domain: "NaiseTrim", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "Trimmed video has no video track."])
-            }
-            let natural = try await track.load(.naturalSize)
-            let transform = try await track.load(.preferredTransform)
-            let rotated = CGRect(origin: .zero, size: natural).applying(transform)
-            let rate = try await track.load(.nominalFrameRate)
-            let duration = try await trimmedAsset.load(.duration)
-            let attrs = try FileManager.default.attributesOfItem(atPath: outputURL.path)
-            let bytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-            let trimmedSeconds = CMTimeGetSeconds(duration)
-            guard bytes > 0, trimmedSeconds.isFinite, trimmedSeconds > 0,
-                  NaiseLocalOutput.isReadableVideoFile(outputURL) else {
-                throw NSError(domain: "NaiseTrim", code: 3,
-                              userInfo: [NSLocalizedDescriptionKey: "Trimmed video failed validation; original video is unchanged."])
-            }
-            inputURL = outputURL
-            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
-                                 fps: Double(rate), duration: trimmedSeconds,
-                                 originalBytes: bytes)
-            player = nil
-            progress = 0
-            stage = "Ready"
-            try? FileManager.default.removeItem(at: sourceURL)
-            showTrimEditor = false
-        } catch {
-            try? FileManager.default.removeItem(at: outputURL)
-            failure = "Could not trim video: \(error.localizedDescription)"
         }
     }
 
@@ -1083,7 +911,7 @@ struct ContentView: View {
             }
             VStack(spacing: 8) {
                 Menu {
-                    ForEach(["YouTube", "TikTok", "Instagram", "WhatsApp"], id: \.self) { name in
+                    ForEach(["Instagram", "Threads", "TikTok", "Facebook", "YouTube", "WhatsApp"], id: \.self) { name in
                         Button(name) { platform = name }
                     }
                 } label: {
@@ -1168,6 +996,8 @@ struct ContentView: View {
                 subtitle = "Master ready. WhatsApp copy unavailable."
             } else if file.variant == .master && processing {
                 subtitle = "Master ready to save or share."
+            } else if file.variant == .whatsapp && stage == "WhatsApp SDR compatibility copy" {
+                subtitle = "HDR encoding unavailable. SDR compatibility copy ready."
             } else {
                 subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
             }
@@ -1564,9 +1394,9 @@ struct ContentView: View {
 
             guard let size = attributes[.size] as? NSNumber,
                   size.int64Value > 0,
-                  size.int64Value <= 60 * 1024 * 1024 else {
+                  size.int64Value <= 100_000_000 else {
 
-                failure = "Video exceeds the 60 MiB upload limit or is empty."
+                failure = "Video exceeds the 100 MB upload limit or is empty."
                 return
             }
 
@@ -1605,6 +1435,7 @@ struct ContentView: View {
                     fps: 60,
                     hdrMode: selectedHdrMode,
                     vividMode: selectedVividMode,
+                    platform: platform,
                     base: base,
                     token: token,
                     onProgress: { sent, total in
@@ -1771,7 +1602,9 @@ struct ContentView: View {
                         ])
                     }
                     progress = 100
-                    stage = "Ready"
+                    stage = status.whatsapp_fallback == true
+                        ? "WhatsApp SDR compatibility copy"
+                        : "Ready"
                     return
 
                 case "failed":
