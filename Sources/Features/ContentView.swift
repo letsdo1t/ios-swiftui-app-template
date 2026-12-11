@@ -31,8 +31,6 @@ private struct NaiseJobCreated: Decodable { let job_id: String }
 struct NaiseJobStatus: Decodable {
     let master_state: String?
     let whatsapp_state: String?
-    let whatsapp_hdr: Bool?
-    let whatsapp_fallback: Bool?
     let state: String
     let progress: Int
     let stage: String?
@@ -507,7 +505,7 @@ struct ContentView: View {
     @State private var clip = NaiseClipInfo()
     @State private var platform = "WhatsApp"
     @State private var resolution = "4K"
-    @State private var aiEnhance = false
+    @State private var aiEnhance = true
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
     @State private var page = 0
@@ -996,8 +994,6 @@ struct ContentView: View {
                 subtitle = "Master ready. WhatsApp copy unavailable."
             } else if file.variant == .master && processing {
                 subtitle = "Master ready to save or share."
-            } else if file.variant == .whatsapp && stage == "WhatsApp SDR compatibility copy" {
-                subtitle = "HDR encoding unavailable. SDR compatibility copy ready."
             } else {
                 subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
             }
@@ -1394,9 +1390,9 @@ struct ContentView: View {
 
             guard let size = attributes[.size] as? NSNumber,
                   size.int64Value > 0,
-                  size.int64Value <= 100_000_000 else {
+                  size.int64Value <= 60 * 1024 * 1024 else {
 
-                failure = "Video exceeds the 100 MB upload limit or is empty."
+                failure = "Video exceeds the 60 MiB upload limit or is empty."
                 return
             }
 
@@ -1602,9 +1598,7 @@ struct ContentView: View {
                         ])
                     }
                     progress = 100
-                    stage = status.whatsapp_fallback == true
-                        ? "WhatsApp SDR compatibility copy"
-                        : "Ready"
+                    stage = "Ready"
                     return
 
                 case "failed":
