@@ -1711,58 +1711,96 @@ struct ContentView: View {
 
     @MainActor
     private func resumeJobIfNeeded() async {
-
         guard !lastJobID.isEmpty,
               !lastJobBase.isEmpty,
               !processing else {
-
             return
         }
 
         let job = lastJobID
+        let savedBase = lastJobBase.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        let currentBase = serverURL.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        let token = serverToken.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
 
-        let base = lastJobBase
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let currentBase = serverURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let token = serverToken
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard base == currentBase else {
-
-            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
-
+        guard !token.isEmpty else {
+            failure = "Enter your API key before reconnecting."
             return
         }
 
-        guard !token.isEmpty else {
-
-            failure = "Enter your API key before reconnecting."
-
+        guard !currentBase.isEmpty else {
+            failure = "Enter the current HTTPS tunnel URL in Settings."
             return
+        }
+
+        var reconnectBase = savedBase
+
+        if savedBase != currentBase {
+            do {
+                _ = try await NaiseAPI.status(
+                    job: job,
+                    base: currentBase,
+                    token: token
+                )
+
+                reconnectBase = currentBase
+                lastJobBase = currentBase
+
+            } catch {
+                let nsError = error as NSError
+
+                if nsError.domain == "Naise+" &&
+                    [404, 410].contains(nsError.code) {
+                    lastJobID = ""
+                    lastJobBase = ""
+                    stage = "Failed"
+
+                    failure = "The previous job is no longer available. You can import a new video."
+                } else {
+                    failure = "Cannot verify the saved job. Check that your Windows server and current Cloudflare Tunnel are running. \(error.localizedDescription)"
+                }
+
+                return
+            }
         }
 
         if outputs.jobID != job {
-            outputs = NaiseResultFiles(jobID: job, preferred: platform == "WhatsApp" ? .whatsapp : .master)
+            outputs = NaiseResultFiles(
+                jobID: job,
+                preferred: platform == "WhatsApp" ? .whatsapp : .master
+            )
             clip = NaiseClipInfo()
         }
+
         processing = true
         stage = "Reconnecting"
         page = outputs.selected == nil ? 1 : 2
+
         activeTask = Task { @MainActor in
             defer { processing = false }
+
             do {
-                try await poll(job: job, base: base, token: token)
+                try await poll(
+                    job: job,
+                    base: reconnectBase,
+                    token: token
+                )
             } catch {
                 stage = lastJobID.isEmpty ? "Failed" : "Interrupted"
-                if !Task.isCancelled { failure = error.localizedDescription }
+
+                if !Task.isCancelled {
+                    failure = error.localizedDescription
+                }
             }
         }
     }
 
-    @MainActor
+@MainActor
     private func saveToPhotos(_ url: URL) async {
 
         guard !isSavingToPhotos else {
