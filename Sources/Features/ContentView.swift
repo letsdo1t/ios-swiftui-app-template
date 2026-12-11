@@ -1740,40 +1740,40 @@ struct ContentView: View {
             return
         }
 
-        // A Quick Tunnel URL changes when Cloudflare is restarted. Do not reject
-        // the saved job solely because its URL changed: verify the job against
-        // the currently configured server first.
-        if base != currentBase {
-            do {
-                _ = try await NaiseAPI.status(
-                    job: job,
-                    base: currentBase,
-                    token: token
-                )
+        // Always verify the persisted job against the currently configured
+        // server, even when the URL is unchanged. A stale job ID otherwise
+        // leaves Import Video disabled indefinitely after an app restart.
+        do {
+            _ = try await NaiseAPI.status(
+                job: job,
+                base: currentBase,
+                token: token
+            )
 
-                // The current server recognizes this job. Persist the new
-                // endpoint only after that verification succeeds.
-                base = currentBase
-                lastJobBase = currentBase
-            } catch {
-                let nsError = error as NSError
+            // Persist the current endpoint only after the server confirms
+            // that this job exists.
+            base = currentBase
+            lastJobBase = currentBase
+        } catch {
+            let nsError = error as NSError
 
-                if nsError.domain == "Naise+" &&
-                    [404, 410].contains(nsError.code) {
-                    // This server no longer has the saved job. Release the
-                    // stale lock so the user can import and process a new video.
-                    lastJobID = ""
-                    lastJobBase = ""
-                    outputs = NaiseResultFiles()
-                    clip = NaiseClipInfo()
-                    stage = "Ready"
-                    failure = "The previous job is no longer available on this server. You can import a new video."
-                } else {
-                    // Keep the saved job metadata intact for a later retry.
-                    failure = "Cannot verify the saved job on the current server. Check the server, Cloudflare Tunnel and API key. \(error.localizedDescription)"
-                }
-                return
+            if nsError.domain == "Naise+" &&
+                [404, 410].contains(nsError.code) {
+                // The server confirms that the saved job no longer exists.
+                // Release only this stale local lock; never discard a job
+                // merely because the server is temporarily unreachable.
+                lastJobID = ""
+                lastJobBase = ""
+                outputs = NaiseResultFiles()
+                clip = NaiseClipInfo()
+                stage = "Ready"
+                failure = "The previous job is no longer available on this server. You can import a new video."
+            } else {
+                // Preserve the job if verification failed for a network,
+                // tunnel, or authentication reason.
+                failure = "Cannot verify the saved job on the current server. Check the server, Cloudflare Tunnel and API key. \(error.localizedDescription)"
             }
+            return
         }
 
         if outputs.jobID != job {
