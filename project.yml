@@ -35,7 +35,7 @@ targets:
       - path: Resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.appname
+        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.personal
         GENERATE_INFOPLIST_FILE: "YES"
         TARGETED_DEVICE_FAMILY: "1" # iPhone
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -54,7 +54,7 @@ targets:
       - target: AppName
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.appname.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.personal.tests
         GENERATE_INFOPLIST_FILE: "YES"
 
 schemes:
