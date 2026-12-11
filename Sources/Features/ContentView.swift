@@ -496,8 +496,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("naiseServerURL") private var serverURL = ""
     @State private var serverToken = ""
-    @AppStorage("naiseLastJobID") private var lastJobID = ""
-    @AppStorage("naiseLastJobBase") private var lastJobBase = ""
+    @State private var lastJobID = ""
+    @State private var lastJobBase = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var selected: PhotosPickerItem?
     @State private var inputURL: URL?
@@ -575,8 +575,13 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: { Text(clip.label) }
         .task {
+            // Job IDs are session-only. Remove values saved by older builds
+            // so a stale tunnel URL/job can never lock video import again.
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobID")
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobBase")
+            lastJobID = ""
+            lastJobBase = ""
             serverToken = NaiseKeychain.loadAndMigrate()
-            await resumeJobIfNeeded()
         }
     }
 
@@ -1282,9 +1287,7 @@ struct ContentView: View {
                     Text("Quick Tunnel addresses can change when restarted. Only use a server you control.").font(.caption)
                 }
                 Section("Processing") {
-                    Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
-                    if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
-                    Button("Reconnect to last job") { settings = false; Task { await resumeJobIfNeeded() } }
+                    Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI. Job history is not saved on this device.")
                 }
             }.navigationTitle("Naise+ Settings").toolbar {
                 Button("Done") {
