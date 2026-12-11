@@ -1321,7 +1321,7 @@ struct ContentView: View {
                 throw NSError(domain: "Naise+", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
             }
-            guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
+            guard !processing, !isSavingToPhotos, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
