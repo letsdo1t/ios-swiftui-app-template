@@ -575,8 +575,8 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: { Text(clip.label) }
         .task {
-            // Job IDs are session-only. Remove values saved by older builds
-            // so a stale tunnel URL/job can never lock video import again.
+            // Remove persisted job records created by previous builds.
+            // Job identifiers remain in memory only for the active app session.
             UserDefaults.standard.removeObject(forKey: "naiseLastJobID")
             UserDefaults.standard.removeObject(forKey: "naiseLastJobBase")
             lastJobID = ""
@@ -823,7 +823,7 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing)
+            }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
         }
     }
 
@@ -1287,7 +1287,9 @@ struct ContentView: View {
                     Text("Quick Tunnel addresses can change when restarted. Only use a server you control.").font(.caption)
                 }
                 Section("Processing") {
-                    Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI. Job history is not saved on this device.")
+                    Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
+                    if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
+                    Button("Reconnect to last job") { settings = false; Task { await resumeJobIfNeeded() } }
                 }
             }.navigationTitle("Naise+ Settings").toolbar {
                 Button("Done") {
@@ -1306,7 +1308,7 @@ struct ContentView: View {
         }
     }
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing else { return }
+        guard !isSavingToPhotos, !processing, lastJobID.isEmpty else { return }
         guard let item else { return }
         do {
             let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
@@ -1324,23 +1326,15 @@ struct ContentView: View {
                 throw NSError(domain: "Naise+", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
             }
-            guard !processing, !isSavingToPhotos, selected == item else {
+            guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
 
-            // A saved job may belong to an old Quick Tunnel URL or a
-            // backend instance that no longer exists. It must not lock the
-            // user out of importing a new source video. Once a new video has
-            // been fully imported and validated, retire the old local job.
-            activeTask?.cancel()
-            activeTask = nil
-            lastJobID = ""
-            lastJobBase = ""
-            outputs = NaiseResultFiles()
             clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
                                  fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)),
                                  originalBytes: originalBytes)
+            outputs = NaiseResultFiles()
             inputURL = url; player = nil; progress = 0; stage = "Ready"
             page = 1
         } catch { failure = error.localizedDescription }
@@ -1732,7 +1726,7 @@ struct ContentView: View {
 
         let job = lastJobID
 
-        var base = lastJobBase
+        let base = lastJobBase
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let currentBase = serverURL
@@ -1741,49 +1735,17 @@ struct ContentView: View {
         let token = serverToken
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        guard base == currentBase else {
+
+            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
+
+            return
+        }
+
         guard !token.isEmpty else {
+
             failure = "Enter your API key before reconnecting."
-            return
-        }
 
-        guard !currentBase.isEmpty else {
-            failure = "Enter your current HTTPS server URL in Settings."
-            return
-        }
-
-        // Always verify the persisted job against the currently configured
-        // server, even when the URL is unchanged. A stale job ID otherwise
-        // leaves Import Video disabled indefinitely after an app restart.
-        do {
-            _ = try await NaiseAPI.status(
-                job: job,
-                base: currentBase,
-                token: token
-            )
-
-            // Persist the current endpoint only after the server confirms
-            // that this job exists.
-            base = currentBase
-            lastJobBase = currentBase
-        } catch {
-            let nsError = error as NSError
-
-            if nsError.domain == "Naise+" &&
-                [404, 410].contains(nsError.code) {
-                // The server confirms that the saved job no longer exists.
-                // Release only this stale local lock; never discard a job
-                // merely because the server is temporarily unreachable.
-                lastJobID = ""
-                lastJobBase = ""
-                outputs = NaiseResultFiles()
-                clip = NaiseClipInfo()
-                stage = "Ready"
-                failure = "The previous job is no longer available on this server. You can import a new video."
-            } else {
-                // Preserve the job if verification failed for a network,
-                // tunnel, or authentication reason.
-                failure = "Cannot verify the saved job on the current server. Check the server, Cloudflare Tunnel and API key. \(error.localizedDescription)"
-            }
             return
         }
 
