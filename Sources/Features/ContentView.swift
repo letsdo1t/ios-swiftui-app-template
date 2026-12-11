@@ -818,7 +818,7 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
+            }.buttonStyle(.plain).disabled(processing)
         }
     }
 
@@ -1303,7 +1303,7 @@ struct ContentView: View {
         }
     }
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing, lastJobID.isEmpty else { return }
+        guard !isSavingToPhotos, !processing else { return }
         guard let item else { return }
         do {
             let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
@@ -1326,10 +1326,18 @@ struct ContentView: View {
                 return
             }
 
+            // A saved job may belong to an old Quick Tunnel URL or a
+            // backend instance that no longer exists. It must not lock the
+            // user out of importing a new source video. Once a new video has
+            // been fully imported and validated, retire the old local job.
+            activeTask?.cancel()
+            activeTask = nil
+            lastJobID = ""
+            lastJobBase = ""
+            outputs = NaiseResultFiles()
             clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
                                  fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)),
                                  originalBytes: originalBytes)
-            outputs = NaiseResultFiles()
             inputURL = url; player = nil; progress = 0; stage = "Ready"
             page = 1
         } catch { failure = error.localizedDescription }
