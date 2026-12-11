@@ -823,7 +823,7 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
+            }.buttonStyle(.plain).disabled(processing)
         }
     }
 
@@ -1288,8 +1288,6 @@ struct ContentView: View {
                 }
                 Section("Processing") {
                     Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
-                    if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
-                    Button("Reconnect to last job") { settings = false; Task { await resumeJobIfNeeded() } }
                 }
             }.navigationTitle("Naise+ Settings").toolbar {
                 Button("Done") {
@@ -1308,7 +1306,7 @@ struct ContentView: View {
         }
     }
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing, lastJobID.isEmpty else { return }
+        guard !isSavingToPhotos, !processing else { return }
         guard let item else { return }
         do {
             let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
@@ -1326,7 +1324,7 @@ struct ContentView: View {
                 throw NSError(domain: "Naise+", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
             }
-            guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
+            guard !processing, !isSavingToPhotos, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
@@ -1343,12 +1341,6 @@ struct ContentView: View {
     private func beginProcessing() {
 
         guard let inputURL, !processing, !isSavingToPhotos else { return }
-
-        guard lastJobID.isEmpty else {
-            failure = "An existing job is waiting. Reconnect from Settings first."
-            settings = true
-            return
-        }
 
         let base = serverURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1480,16 +1472,12 @@ struct ContentView: View {
 
                     failure = "Upload could not be confirmed: \(error.localizedDescription). The server may already have received the video."
 
-                } else if lastJobID.isEmpty {
-
-                    stage = "Failed"
-                    failure = error.localizedDescription
-
                 } else {
 
                     stage = "Interrupted"
-
-                    failure = "\(error.localizedDescription). Reconnect to the existing job from Settings."
+                    failure = error.localizedDescription
+                    lastJobID = ""
+                    lastJobBase = ""
                 }
             }
         }
@@ -1714,58 +1702,6 @@ struct ContentView: View {
         }
     }
 
-    @MainActor
-    private func resumeJobIfNeeded() async {
-
-        guard !lastJobID.isEmpty,
-              !lastJobBase.isEmpty,
-              !processing else {
-
-            return
-        }
-
-        let job = lastJobID
-
-        let base = lastJobBase
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let currentBase = serverURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let token = serverToken
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard base == currentBase else {
-
-            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
-
-            return
-        }
-
-        guard !token.isEmpty else {
-
-            failure = "Enter your API key before reconnecting."
-
-            return
-        }
-
-        if outputs.jobID != job {
-            outputs = NaiseResultFiles(jobID: job, preferred: platform == "WhatsApp" ? .whatsapp : .master)
-            clip = NaiseClipInfo()
-        }
-        processing = true
-        stage = "Reconnecting"
-        page = outputs.selected == nil ? 1 : 2
-        activeTask = Task { @MainActor in
-            defer { processing = false }
-            do {
-                try await poll(job: job, base: base, token: token)
-            } catch {
-                stage = lastJobID.isEmpty ? "Failed" : "Interrupted"
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
-        }
-    }
 
     @MainActor
     private func saveToPhotos(_ url: URL) async {
