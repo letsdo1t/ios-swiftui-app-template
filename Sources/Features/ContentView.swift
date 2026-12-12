@@ -498,8 +498,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("naiseServerURL") private var serverURL = ""
     @State private var serverToken = ""
-    @AppStorage("naiseLastJobID") private var lastJobID = ""
-    @AppStorage("naiseLastJobBase") private var lastJobBase = ""
+    @State private var lastJobID = ""
+    @State private var lastJobBase = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var selected: PhotosPickerItem?
     @State private var inputURL: URL?
@@ -577,6 +577,11 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: { Text(clip.label) }
         .task {
+            // Clear stale job records left by previous app builds.
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobID")
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobBase")
+            lastJobID = ""
+            lastJobBase = ""
             serverToken = NaiseKeychain.loadAndMigrate()
             await resumeJobIfNeeded()
         }
@@ -820,7 +825,7 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing || !lastJobID.isEmpty)
+            }.buttonStyle(.plain).disabled(processing)
         }
     }
 
@@ -1307,7 +1312,7 @@ struct ContentView: View {
         }
     }
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing, lastJobID.isEmpty else { return }
+        guard !isSavingToPhotos, !processing else { return }
         guard let item else { return }
         do {
             let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
@@ -1325,7 +1330,7 @@ struct ContentView: View {
                 throw NSError(domain: "Naise+", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
             }
-            guard !processing, !isSavingToPhotos, lastJobID.isEmpty, selected == item else {
+            guard !processing, !isSavingToPhotos, selected == item else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
