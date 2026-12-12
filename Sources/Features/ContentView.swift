@@ -372,7 +372,9 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, resolution: String, fps: Int, hdrMode: String, vividMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+        try await reserveUpload(id: uploadID, base: base, token: token)
+        try Task.checkCancellation()
         let boundary = "Naise-\(UUID().uuidString)"
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -392,16 +394,32 @@ private enum NaiseAPI {
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
         while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
             try output.write(contentsOf: chunk)
         }
+        try Task.checkCancellation()
         try write("\r\n--\(boundary)--\r\n")
         try output.synchronize()
         var req = try request("process", base: base, token: token, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.setValue(uploadID, forHTTPHeaderField: "X-Upload-ID")
         let progressDelegate = NaiseUploadProgressDelegate(onProgress: onProgress)
         let (data, response) = try await session.upload(for: req, fromFile: path, delegate: progressDelegate)
         try validated(response, data: data, expected: 202)
         return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
+    }
+    static func reserveUpload(id: String, base: String, token: String) async throws {
+        let req = try request("uploads/\(id)", base: base, token: token, method: "POST")
+        let (data, response) = try await session.data(for: req)
+        try validated(response, data: data, expected: 200)
+    }
+    static func cancelUpload(id: String, base: String, token: String) async {
+        guard let req = try? request("uploads/\(id)", base: base, token: token, method: "DELETE") else { return }
+        _ = try? await session.data(for: req)
+    }
+    static func cancelJob(id: String, base: String, token: String) async {
+        guard let req = try? request("jobs/\(id)", base: base, token: token, method: "DELETE") else { return }
+        _ = try? await session.data(for: req)
     }
     static func status(job: String, base: String, token: String) async throws -> NaiseJobStatus {
         let (data, response) = try await session.data(for: request("jobs/\(job)", base: base, token: token))
@@ -506,7 +524,9 @@ struct ContentView: View {
     @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
     @State private var platform = "WhatsApp"
-    @State private var resolution = "4K"
+    @State private var resolution = "1080p"
+    @State private var selectedFPS = 60
+    @State private var activeUploadID = ""
     @State private var aiEnhance = false
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
@@ -930,25 +950,29 @@ struct ContentView: View {
                     }
                 }.buttonStyle(.plain)
                 settingsRow("play.rectangle", title: "Resolution", subtitle: "Higher quality, larger size") {
-                    segmented(["1080p", "4K"], selection: resolution) { resolution = $0 }
+                    Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
                 }
                 settingsRow("film", title: "Frame Rate", subtitle: "Smoother motion") {
-                    Text("60 FPS")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.selText)
-                        .padding(.horizontal, 9)
-                        .frame(height: 32)
-                        .background(theme.selFill, in: Capsule())
-                        .padding(3)
-                        .background(inactiveFill, in: Capsule())
+segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
                 }
             }
             aiEnhancementCard
             if processing {
                 exportProgressButton
-                glassButton("Stop checking status", symbol: "pause.circle") {
-                    activeTask?.cancel()
-                    stage = "Stopping status checks"
+                glassButton("Cancel Processing", symbol: "xmark.circle") {
+                    let job = lastJobID
+                    let upload = activeUploadID
+                    let base = lastJobBase.isEmpty ? serverURL : lastJobBase
+                    let token = serverToken
+                    stage = "Cancelling…"
+                    Task {
+                        if !job.isEmpty {
+                            await NaiseAPI.cancelJob(id: job, base: base, token: token)
+                        } else if !upload.isEmpty {
+                            await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
+                            activeTask?.cancel()
+                        }
+                    }
                 }
             } else {
                 metalButton("Enhance & Export", symbol: "sparkles") {
@@ -1379,8 +1403,8 @@ struct ContentView: View {
             return
         }
 
-        guard ["1080p", "4K"].contains(resolution) else {
-            failure = "Select Full HD or 4K."
+        guard resolution == "1080p", [30, 60].contains(selectedFPS) else {
+            failure = "Select 1080p and 30 or 60 FPS."
             return
         }
 
@@ -1420,7 +1444,10 @@ struct ContentView: View {
         player = nil
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
-        let selectedResolution = resolution
+        let selectedResolution = "1080p"
+        let selectedFrameRate = selectedFPS
+        let uploadID = UUID().uuidString
+        activeUploadID = uploadID
         let selectedHdrMode = hdrEnabled ? "on" : "off"
         let selectedVividMode = vividEnabled ? "on" : "off"
 
@@ -1436,8 +1463,9 @@ struct ContentView: View {
 
                 let job = try await NaiseAPI.upload(
                     video: inputURL,
+                    uploadID: uploadID,
                     resolution: selectedResolution,
-                    fps: 60,
+                    fps: selectedFrameRate,
                     hdrMode: selectedHdrMode,
                     vividMode: selectedVividMode,
                     platform: platform,
@@ -1456,6 +1484,7 @@ struct ContentView: View {
 
                 progress = max(progress, 20)
                 stage = "Loading job"
+                activeUploadID = ""
                 outputs = NaiseResultFiles(jobID: job, preferred: preferred)
                 lastJobID = job
                 lastJobBase = base
@@ -1470,7 +1499,8 @@ struct ContentView: View {
 
             } catch is CancellationError {
 
-                stage = "Interrupted"
+                activeUploadID = ""
+                stage = "Cancelled"
 
             } catch {
 
@@ -1610,6 +1640,17 @@ struct ContentView: View {
                     stage = status.whatsapp_fallback == true
                         ? "WhatsApp SDR compatibility copy"
                         : "Ready"
+                    return
+
+                case "cancelling":
+                    stage = "Cancelling…"
+
+                case "cancelled":
+                    lastJobID = ""
+                    lastJobBase = ""
+                    activeUploadID = ""
+                    stage = "Cancelled"
+                    progress = 0
                     return
 
                 case "failed":
