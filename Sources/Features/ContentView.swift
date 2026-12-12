@@ -1331,8 +1331,10 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         guard let photoAsset = assets.firstObject else { return nil }
         let resources = PHAssetResource.assetResources(for: photoAsset)
-        guard let resource = resources.first(where: { $0.type == .fullSizeVideo })
-                ?? resources.first(where: { $0.type == .video }) else { return nil }
+        // Prefer the original camera video resource. fullSizeVideo may be a
+        // Photos-rendered/edited derivative with a smaller size or lower frame rate.
+        guard let resource = resources.first(where: { $0.type == .video })
+                ?? resources.first(where: { $0.type == .fullSizeVideo }) else { return nil }
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
