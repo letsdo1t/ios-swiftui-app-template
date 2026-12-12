@@ -1356,7 +1356,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
         let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
         let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NaiseOriginal_\\(UUID().uuidString)")
+            .appendingPathComponent("NaiseOriginal_\(UUID().uuidString)")
             .appendingPathExtension(ext.isEmpty ? "mov" : ext)
         try originalData.write(to: destination, options: .atomic)
         return destination
