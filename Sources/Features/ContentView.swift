@@ -814,15 +814,6 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 8) {
-                PhotosPicker(selection: $selected, matching: .videos) { toolTile("arrow.triangle.2.circlepath", "Replace") }
-                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
-                Button { failure = "Trim is not available yet; source video has not been changed." } label: { toolTile("scissors", "Trim") }
-                    .buttonStyle(.plain).disabled(inputURL == nil || processing)
-                Button { showInfo = true } label: { toolTile("info.circle", "Details") }
-                    .buttonStyle(.plain).disabled(inputURL == nil)
-            }
-
             surface(radius: 20) {
                 VStack(spacing: 0) {
                     HStack {
@@ -844,8 +835,8 @@ struct ContentView: View {
             }
 
             PhotosPicker(selection: $selected, matching: .videos) {
-                metalLabel("Import Video", symbol: "plus")
-            }.buttonStyle(.plain).disabled(processing)
+                metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
+            }.buttonStyle(.plain).disabled(processing || isSavingToPhotos)
         }
     }
 
@@ -1335,12 +1326,55 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }
         }
     }
+    private func originalPhotoVideoURL(for item: PhotosPickerItem) async throws -> URL? {
+        guard let identifier = item.itemIdentifier else { return nil }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        guard let photoAsset = assets.firstObject else { return nil }
+        let resources = PHAssetResource.assetResources(for: photoAsset)
+        guard let resource = resources.first(where: { $0.type == .fullSizeVideo })
+                ?? resources.first(where: { $0.type == .video }) else { return nil }
+
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let originalData: Data = try await withCheckedThrowingContinuation { continuation in
+            var data = Data()
+            PHAssetResourceManager.default().requestData(
+                for: resource,
+                options: options,
+                dataReceivedHandler: { data.append($0) },
+                completionHandler: { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if data.isEmpty {
+                        continuation.resume(throwing: NSError(domain: "Naise+", code: 7, userInfo: [NSLocalizedDescriptionKey: "Original video resource is empty."]))
+                    } else {
+                        continuation.resume(returning: data)
+                    }
+                }
+            )
+        }
+
+        let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NaiseOriginal_\\(UUID().uuidString)")
+            .appendingPathExtension(ext.isEmpty ? "mov" : ext)
+        try originalData.write(to: destination, options: .atomic)
+        return destination
+    }
+
     @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
         guard !isSavingToPhotos, !processing else { return }
         guard let item else { return }
         do {
-            let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
-            guard let url = picked?.url else { throw NSError(domain: "Naise+", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not import clip"] ) }
+            let originalURL = try await originalPhotoVideoURL(for: item)
+            let url: URL
+            if let originalURL {
+                url = originalURL
+            } else {
+                let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
+                guard let fallbackURL = picked?.url else { throw NSError(domain: "Naise+", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not import clip"] ) }
+                url = fallbackURL
+            }
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw NSError(domain: "Naise+", code: 4, userInfo: [NSLocalizedDescriptionKey: "Video track missing"] ) }
             let natural = try await track.load(.naturalSize)
