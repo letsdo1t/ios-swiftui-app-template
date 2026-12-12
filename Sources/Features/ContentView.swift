@@ -372,7 +372,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         try await reserveUpload(id: uploadID, base: base, token: token)
         try Task.checkCancellation()
         let boundary = "Naise-\(UUID().uuidString)"
@@ -389,6 +389,7 @@ private enum NaiseAPI {
         try field("fps", String(fps))
         try field("hdr_mode", hdrMode)
         try field("vivid_mode", vividMode)
+        try field("denoise_mode", denoiseMode)
         try field("platform", platform)
         try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"input.mov\"\r\nContent-Type: application/octet-stream\r\n\r\n")
         let input = try FileHandle(forReadingFrom: video)
@@ -527,7 +528,7 @@ struct ContentView: View {
     @State private var resolution = "1080p"
     @State private var selectedFPS = 60
     @State private var activeUploadID = ""
-    @State private var aiEnhance = false
+    @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
     @State private var page = 0
@@ -883,10 +884,15 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles").font(.system(size: 18)).frame(width: 24)
-                    Text("AI Enhancement").font(.system(size: 16, weight: .semibold))
+                    Text("Enhancement").font(.system(size: 16, weight: .semibold))
                     Spacer(minLength: 0)
-                    Toggle("", isOn: $aiEnhance).labelsHidden().toggleStyle(NaiseToggleStyle())
                 }
+                HStack {
+                    Text("Denoise").font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    Toggle("", isOn: $denoiseEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
+                }
+                .disabled(processing)
                 HStack {
                     Text("HDR").font(.system(size: 14, weight: .medium))
                     Spacer()
@@ -902,14 +908,6 @@ struct ContentView: View {
                 if processing {
                     ProgressView(value: Double(progress), total: 100).tint(accent)
                     Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
-                } else {
-                    ForEach(["Upscale & add detail", "Reduce noise & clean artifacts", "Improve color & dynamic range"], id: \.self) { line in
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).frame(width: 24)
-                            Text(line).font(.system(size: 12))
-                        }
-                        .opacity(aiEnhance ? 1 : 0.4)
-                    }
                 }
             }
             .padding(10)
@@ -1486,6 +1484,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         activeUploadID = uploadID
         let selectedHdrMode = hdrEnabled ? "on" : "off"
         let selectedVividMode = vividEnabled ? "on" : "off"
+        let selectedDenoiseMode = denoiseEnabled ? "on" : "off"
 
         activeTask = Task { @MainActor in
 
@@ -1504,6 +1503,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                     fps: selectedFrameRate,
                     hdrMode: selectedHdrMode,
                     vividMode: selectedVividMode,
+                    denoiseMode: selectedDenoiseMode,
                     platform: platform,
                     base: base,
                     token: token,
