@@ -5,9 +5,9 @@
 #   1. Change `name:` below to your app name (used for the scheme, .xcodeproj,
 #      product, and IPA file — the CI workflows read it automatically).
 #   2. Update PRODUCT_BUNDLE_IDENTIFIER + INFOPLIST_KEY_CFBundleDisplayName.
-#   3. Rename the test target (e.g. AppNameTests) and its bundle id to match.
-#   4. Optionally rename Sources/App/AppNameApp.swift's `struct AppNameApp`.
-name: AppName
+#   3. Rename the test target (e.g. NaisePlusTests) and its bundle id to match.
+#   4. Optionally rename Sources/App/NaisePlusApp.swift's `struct NaisePlusApp`.
+name: NaisePlus
 
 options:
   bundleIdPrefix: com.example
@@ -27,7 +27,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
-  AppName:
+  NaisePlus:
     type: application
     platform: iOS
     sources:
@@ -35,7 +35,7 @@ targets:
       - path: Resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.personal
+        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.app
         GENERATE_INFOPLIST_FILE: "YES"
         TARGETED_DEVICE_FAMILY: "1" # iPhone
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -45,29 +45,29 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown"
 
-  AppNameTests:
+  NaisePlusTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: Tests
     dependencies:
-      - target: AppName
+      - target: NaisePlus
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.personal.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.app.tests
         GENERATE_INFOPLIST_FILE: "YES"
 
 schemes:
-  AppName:
+  NaisePlus:
     build:
       targets:
-        AppName: all
-        AppNameTests: [test]
+        NaisePlus: all
+        NaisePlusTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - AppNameTests
+        - NaisePlusTests
     archive:
       config: Release

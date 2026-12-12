@@ -1,4 +1,4 @@
-﻿name: iOS Build (Unsigned IPA)
+name: iOS Build (Unsigned IPA)
 
 # Builds an UNSIGNED .ipa of the native SwiftUI app on a free macOS runner.
 # The Xcode project is generated from project.yml via XcodeGen, then built with
@@ -26,7 +26,7 @@ permissions:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 40
 
     steps:

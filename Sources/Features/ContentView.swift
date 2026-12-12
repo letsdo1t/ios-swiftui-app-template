@@ -31,6 +31,8 @@ private struct NaiseJobCreated: Decodable { let job_id: String }
 struct NaiseJobStatus: Decodable {
     let master_state: String?
     let whatsapp_state: String?
+    let whatsapp_hdr: Bool?
+    let whatsapp_fallback: Bool?
     let state: String
     let progress: Int
     let stage: String?
@@ -433,7 +435,7 @@ private enum NaiseAPI {
 
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
-              size.int64Value < 9_500_000 else {
+              size.int64Value < 32_000_000 else {
 
             throw NSError(
                 domain: "Naise+",
@@ -505,7 +507,7 @@ struct ContentView: View {
     @State private var clip = NaiseClipInfo()
     @State private var platform = "WhatsApp"
     @State private var resolution = "4K"
-    @State private var aiEnhance = true
+    @State private var aiEnhance = false
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
     @State private var page = 0
@@ -994,6 +996,8 @@ struct ContentView: View {
                 subtitle = "Master ready. WhatsApp copy unavailable."
             } else if file.variant == .master && processing {
                 subtitle = "Master ready to save or share."
+            } else if file.variant == .whatsapp && stage == "WhatsApp SDR compatibility copy" {
+                subtitle = "HDR encoding unavailable. SDR compatibility copy ready."
             } else {
                 subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
             }
@@ -1390,9 +1394,9 @@ struct ContentView: View {
 
             guard let size = attributes[.size] as? NSNumber,
                   size.int64Value > 0,
-                  size.int64Value <= 60 * 1024 * 1024 else {
+                  size.int64Value <= 100_000_000 else {
 
-                failure = "Video exceeds the 60 MiB upload limit or is empty."
+                failure = "Video exceeds the 100 MB upload limit or is empty."
                 return
             }
 
@@ -1598,7 +1602,9 @@ struct ContentView: View {
                         ])
                     }
                     progress = 100
-                    stage = "Ready"
+                    stage = status.whatsapp_fallback == true
+                        ? "WhatsApp SDR compatibility copy"
+                        : "Ready"
                     return
 
                 case "failed":
@@ -1721,7 +1727,7 @@ struct ContentView: View {
 
         let job = lastJobID
 
-        var base = lastJobBase
+        let base = lastJobBase
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let currentBase = serverURL
@@ -1730,50 +1736,18 @@ struct ContentView: View {
         let token = serverToken
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        guard base == currentBase else {
+
+            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
+
+            return
+        }
+
         guard !token.isEmpty else {
+
             failure = "Enter your API key before reconnecting."
+
             return
-        }
-
-        guard !currentBase.isEmpty else {
-            failure = "Enter your current HTTPS server URL in Settings."
-            return
-        }
-
-        // A Quick Tunnel URL changes when Cloudflare is restarted. Do not reject
-        // the saved job solely because its URL changed: verify the job against
-        // the currently configured server first.
-        if base != currentBase {
-            do {
-                _ = try await NaiseAPI.status(
-                    job: job,
-                    base: currentBase,
-                    token: token
-                )
-
-                // The current server recognizes this job. Persist the new
-                // endpoint only after that verification succeeds.
-                base = currentBase
-                lastJobBase = currentBase
-            } catch {
-                let nsError = error as NSError
-
-                if nsError.domain == "Naise+" &&
-                    [404, 410].contains(nsError.code) {
-                    // This server no longer has the saved job. Release the
-                    // stale lock so the user can import and process a new video.
-                    lastJobID = ""
-                    lastJobBase = ""
-                    outputs = NaiseResultFiles()
-                    clip = NaiseClipInfo()
-                    stage = "Ready"
-                    failure = "The previous job is no longer available on this server. You can import a new video."
-                } else {
-                    // Keep the saved job metadata intact for a later retry.
-                    failure = "Cannot verify the saved job on the current server. Check the server, Cloudflare Tunnel and API key. \(error.localizedDescription)"
-                }
-                return
-            }
         }
 
         if outputs.jobID != job {

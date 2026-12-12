@@ -1,9 +1,9 @@
 import XCTest
 import CoreVideo
 import CoreGraphics
-@testable import AppName
+@testable import NaisePlus
 
-final class AppNameTests: XCTestCase {
+final class NaisePlusTests: XCTestCase {
     private func file(_ variant: NaiseVariant, job: String = "job") -> NaiseLocalOutput {
         let master = variant == .master
         return NaiseLocalOutput(jobID: job, variant: variant,
