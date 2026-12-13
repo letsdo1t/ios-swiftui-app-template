@@ -471,8 +471,8 @@ private final class NaiseUploadProgressDelegate: NSObject, URLSessionTaskDelegat
 private enum NaiseAPI {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 600
+        config.timeoutIntervalForRequest = 1800
+        config.timeoutIntervalForResource = 3600
         config.urlCache = nil
         config.httpCookieStorage = nil
 
