@@ -265,7 +265,8 @@ struct NaiseClipInfo {
             let common = item.commonKey?.rawValue.lowercased() ?? ""
             let searchable = identifier + " " + key.lowercased() + " " + common
             guard tokens.contains(where: { searchable.contains($0) }),
-                  let value = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let rawValue = item.stringValue ?? item.numberValue?.stringValue,
+                  let value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !value.isEmpty else { continue }
             return value
         }
@@ -277,12 +278,18 @@ struct NaiseClipInfo {
         let items = try await asset.load(.metadata)
         let descriptions = try await track.load(.formatDescriptions)
         let evidence = descriptions.map { NaiseLocalOutput.ColorEvidence($0) }
-        let codec = descriptions.first.map {
-            fourCC(CMFormatDescriptionGetMediaSubType($0))
-        } ?? "Unavailable"
+        let rawCodec = descriptions.first.map {
+            fourCC(CMFormatDescriptionGetMediaSubType($0)).lowercased()
+        } ?? ""
+        let codec: String
+        switch rawCodec {
+        case "hvc1", "hev1", "dvh1", "dvhe": codec = "HEVC"
+        case "avc1": codec = "H.264"
+        case "apcn", "apch", "apcs", "apco": codec = "Apple ProRes"
+        default: codec = rawCodec.isEmpty ? "Unavailable" : rawCodec.uppercased()
+        }
 
-        let device = metadataValue(items, matching: ["com.apple.quicktime.model", "model"])
-            ?? metadataValue(items, matching: ["com.apple.quicktime.make", "make"])
+        let device = metadataValue(items, matching: ["com.apple.quicktime.model"])
             ?? "Unavailable"
 
         let focal = metadataValue(items, matching: ["focallength", "focal-length", "focal length"])
@@ -290,8 +297,11 @@ struct NaiseClipInfo {
         let lens = metadataValue(items, matching: ["lensmodel", "lens-model", "lens model"])
         let cameraParts = [lens, focal, aperture].compactMap { $0 }
         let camera = cameraParts.isEmpty ? "Unavailable" : cameraParts.joined(separator: " · ")
+        let hasDolbyVision = rawCodec == "dvh1" || rawCodec == "dvhe" ||
+            metadataValue(items, matching: ["dolby vision", "dolbyvision"]) != nil
+        let color = hasDolbyVision ? "Dolby Vision" : NaiseLocalOutput.colorLabel(evidence)
 
-        return (device, codec, camera, NaiseLocalOutput.colorLabel(evidence))
+        return (device, codec, camera, color)
     }
 
     // Average FPS is the actual number of decoded video samples divided by
