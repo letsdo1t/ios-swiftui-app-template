@@ -838,7 +838,6 @@ struct ContentView: View {
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
             }
-            .preferredItemEncoding(.current)
             .buttonStyle(.plain)
             .disabled(processing || isSavingToPhotos)
         }
