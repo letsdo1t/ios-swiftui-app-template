@@ -1617,12 +1617,13 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             let duration = try await asset.load(.duration)
             let durationSeconds = CMTimeGetSeconds(duration)
             let metadata = try await NaiseClipInfo.readMetadata(asset: asset, track: track)
-            // Measure actual samples across the full original track. Do not use
-            // nominalFrameRate or minFrameDuration as a substitute for VFR media.
-            let rate = try await NaiseClipInfo.readAverageFrameRate(
-                from: url,
-                duration: durationSeconds
-            ) ?? 0
+            // Match the source track's declared frame rate, as shown by Photos.
+            // Counting decoded samples divided by rounded asset duration can
+            // produce false values (for example 66.67 FPS for a 59.96 FPS clip).
+            let sourceFrameRate = try await track.load(.nominalFrameRate)
+            let rate = Double(sourceFrameRate).isFinite && sourceFrameRate > 0
+                ? Double(sourceFrameRate)
+                : 0
 
             let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard let originalBytes = (fileAttributes[.size] as? NSNumber)?.int64Value,
