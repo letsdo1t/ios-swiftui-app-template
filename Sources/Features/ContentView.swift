@@ -599,7 +599,7 @@ private enum NaiseAPI {
 
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
-              size.int64Value < 32_000_000 else {
+              size.int64Value <= 32_000_000 else {
 
             throw NSError(
                 domain: "Naise+",
@@ -1771,6 +1771,10 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             var uploadCompleted = false
 
             do {
+
+                // The backend requires an upload reservation before accepting the multipart body.
+                try await NaiseAPI.reserveUpload(id: uploadID, base: base, token: token)
+                try Task.checkCancellation()
 
                 let job = try await NaiseAPI.upload(
                     video: inputURL,
