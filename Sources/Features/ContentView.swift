@@ -517,7 +517,7 @@ private enum NaiseAPI {
         }
     }
     static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
-        try await reserveUpload(id: uploadID, base: base, token: token)
+
         try Task.checkCancellation()
         let boundary = "Naise-\(UUID().uuidString)"
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
@@ -1139,9 +1139,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                     stage = "Cancelling…"
                     Task {
                         if !job.isEmpty {
-                            await NaiseAPI.cancelJob(id: job, base: base, token: token)
+                            activeTask?.cancel()
                         } else if !upload.isEmpty {
-                            await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
                             activeTask?.cancel()
                         }
                     }
