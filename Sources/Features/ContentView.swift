@@ -227,6 +227,11 @@ struct NaiseResultFiles {
 }
 
 struct NaiseClipInfo {
+    var fileName = "Unavailable"
+    var deviceModel = "Unavailable"
+    var codec = "Unavailable"
+    var cameraDetails = "Unavailable"
+    var color = "Unavailable"
     var width = 0
     var height = 0
     var fps: Double = 0
@@ -242,6 +247,52 @@ struct NaiseClipInfo {
         return fps.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
     }
     var label: String { "\(width)×\(height) · \(fpsLabel) · \(Int(duration.rounded()))s" }
+
+    static func fourCC(_ code: FourCharCode) -> String {
+        let bytes: [UInt8] = [
+            UInt8((code >> 24) & 0xff), UInt8((code >> 16) & 0xff),
+            UInt8((code >> 8) & 0xff), UInt8(code & 0xff)
+        ]
+        let value = String(bytes: bytes, encoding: .macOSRoman)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? "Unavailable" : value
+    }
+
+    static func metadataValue(_ items: [AVMetadataItem], matching tokens: [String]) -> String? {
+        for item in items {
+            let identifier = item.identifier?.rawValue.lowercased() ?? ""
+            let key = item.key as? String ?? ""
+            let common = item.commonKey?.rawValue.lowercased() ?? ""
+            let searchable = identifier + " " + key.lowercased() + " " + common
+            guard tokens.contains(where: { searchable.contains($0) }),
+                  let value = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { continue }
+            return value
+        }
+        return nil
+    }
+
+    static func readMetadata(asset: AVAsset, track: AVAssetTrack) async throws
+        -> (device: String, codec: String, camera: String, color: String) {
+        let items = try await asset.load(.metadata)
+        let descriptions = try await track.load(.formatDescriptions)
+        let evidence = descriptions.map { NaiseLocalOutput.ColorEvidence($0) }
+        let codec = descriptions.first.map {
+            fourCC(CMFormatDescriptionGetMediaSubType($0))
+        } ?? "Unavailable"
+
+        let device = metadataValue(items, matching: ["com.apple.quicktime.model", "model"])
+            ?? metadataValue(items, matching: ["com.apple.quicktime.make", "make"])
+            ?? "Unavailable"
+
+        let focal = metadataValue(items, matching: ["focallength", "focal-length", "focal length"])
+        let aperture = metadataValue(items, matching: ["fnumber", "f-number", "aperture"])
+        let lens = metadataValue(items, matching: ["lensmodel", "lens-model", "lens model"])
+        let cameraParts = [lens, focal, aperture].compactMap { $0 }
+        let camera = cameraParts.isEmpty ? "Unavailable" : cameraParts.joined(separator: " · ")
+
+        return (device, codec, camera, NaiseLocalOutput.colorLabel(evidence))
+    }
 
     // Average FPS is the actual number of decoded video samples divided by
     // the asset duration. nominalFrameRate/minFrameDuration can misreport VFR.
@@ -850,6 +901,23 @@ struct ContentView: View {
         .background { glass(RoundedRectangle(cornerRadius: 20, style: .continuous)) }
     }
 
+    private func metadataRow(_ title: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(secondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: 13, weight: .medium))
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
+        }
+    }
+
     private func statTriple(_ values: [(String, String, String)]) -> some View {
         HStack(spacing: 0) {
             ForEach(values.indices, id: \.self) { i in
@@ -919,6 +987,15 @@ struct ContentView: View {
                         ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
                         ("square.stack.3d.up", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate")
                     ])
+                    VStack(spacing: 0) {
+                        metadataRow("File Name", value: inputURL == nil ? "—" : clip.fileName)
+                        metadataRow("Device", value: inputURL == nil ? "—" : clip.deviceModel)
+                        metadataRow("Codec", value: inputURL == nil ? "—" : clip.codec)
+                        metadataRow("Camera / Lens", value: inputURL == nil ? "—" : clip.cameraDetails)
+                        metadataRow("Color / HDR", value: inputURL == nil ? "—" : clip.color)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
             }
             Button {
@@ -1527,6 +1604,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
             let duration = try await asset.load(.duration)
             let durationSeconds = CMTimeGetSeconds(duration)
+            let metadata = try await NaiseClipInfo.readMetadata(asset: asset, track: track)
             // Measure actual samples across the full original track. Do not use
             // nominalFrameRate or minFrameDuration as a substitute for VFR media.
             let rate = try await NaiseClipInfo.readAverageFrameRate(
@@ -1546,7 +1624,25 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 return
             }
 
+            let selectedResourceName: String = {
+                if let identifier = result.assetIdentifier {
+                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+                    if let photoAsset = assets.firstObject,
+                       let resource = PHAssetResource.assetResources(for: photoAsset).first(where: {
+                           $0.type == .video || $0.type == .fullSizeVideo
+                       }) {
+                        return resource.originalFilename
+                    }
+                }
+                return url.lastPathComponent
+            }()
+
             clip = NaiseClipInfo(
+                fileName: selectedResourceName,
+                deviceModel: metadata.device,
+                codec: metadata.codec,
+                cameraDetails: metadata.camera,
+                color: metadata.color,
                 width: Int(abs(rotated.width)),
                 height: Int(abs(rotated.height)),
                 fps: rate,
@@ -1554,7 +1650,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 originalBytes: originalBytes
             )
 
-            importDiagnostic = "\(sourceLabel) · \(ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)) · \(clip.fpsLabel) · Asset ID: \(result.assetIdentifier == nil ? "unavailable" : "available")"
+            importDiagnostic = sourceLabel
             outputs = NaiseResultFiles()
             inputURL = url
             player = nil
