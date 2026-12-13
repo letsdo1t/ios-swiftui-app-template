@@ -546,6 +546,7 @@ private enum NaiseAPI {
         try write("\r\n--\(boundary)--\r\n")
         try output.synchronize()
         var req = try request("process", base: base, token: token, method: "POST")
+        req.timeoutInterval = 1800
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.setValue(uploadID, forHTTPHeaderField: "X-Upload-ID")
         let progressDelegate = NaiseUploadProgressDelegate(onProgress: onProgress)
