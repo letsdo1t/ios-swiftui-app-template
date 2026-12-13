@@ -265,9 +265,11 @@ struct NaiseClipInfo {
             let common = item.commonKey?.rawValue.lowercased() ?? ""
             let searchable = identifier + " " + key.lowercased() + " " + common
             guard tokens.contains(where: { searchable.contains($0) }),
-                  let rawValue = item.stringValue ?? item.numberValue?.stringValue,
-                  let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !value.isEmpty else { continue }
+                  let rawValue = item.stringValue ?? item.numberValue?.stringValue else {
+                continue
+            }
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
             return value
         }
         return nil
