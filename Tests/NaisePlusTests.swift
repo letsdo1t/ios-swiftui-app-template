@@ -4,6 +4,17 @@ import CoreGraphics
 @testable import NaisePlus
 
 final class NaisePlusTests: XCTestCase {
+    func testMeasuredAverageFrameRateUsesActualFrameCountAndDuration() {
+        XCTAssertEqual(
+            NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: 12.008),
+            59.96002664890073,
+            accuracy: 0.000001
+        )
+        XCTAssertNil(NaiseClipInfo.measuredFrameRate(frameCount: 0, duration: 12))
+        XCTAssertNil(NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: 0))
+        XCTAssertNil(NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: .infinity))
+    }
+
     private func file(_ variant: NaiseVariant, job: String = "job") -> NaiseLocalOutput {
         let master = variant == .master
         return NaiseLocalOutput(jobID: job, variant: variant,
