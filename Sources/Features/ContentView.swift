@@ -1139,9 +1139,13 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                     let token = serverToken
                     stage = "Cancelling…"
                     Task {
+                        // Notify the backend before cancelling the local task.
+                        // Otherwise the GPU worker can continue after the UI says cancelled.
                         if !job.isEmpty {
+                            await NaiseAPI.cancelJob(id: job, base: base, token: token)
                             activeTask?.cancel()
                         } else if !upload.isEmpty {
+                            await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
                             activeTask?.cancel()
                         }
                     }
