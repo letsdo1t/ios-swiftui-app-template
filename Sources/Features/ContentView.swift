@@ -226,7 +226,7 @@ struct NaiseResultFiles {
     }
 }
 
-private struct NaiseClipInfo {
+struct NaiseClipInfo {
     var width = 0
     var height = 0
     var fps: Double = 0
