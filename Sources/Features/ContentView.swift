@@ -837,7 +837,10 @@ struct ContentView: View {
 
             PhotosPicker(selection: $selected, matching: .videos) {
                 metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
-            }.buttonStyle(.plain).disabled(processing || isSavingToPhotos)
+            }
+            .preferredItemEncoding(.current)
+            .buttonStyle(.plain)
+            .disabled(processing || isSavingToPhotos)
         }
     }
 
@@ -1324,30 +1327,19 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }
         }
     }
-    private func originalPhotoVideoURL(for item: PhotosPickerItem) async throws -> URL {
-        // Never accept PhotosPicker's transcoded/compatibility copy as the original.
-        // The asset identifier is required to retrieve the actual Photos library resource.
-        guard let identifier = item.itemIdentifier else {
-            throw NSError(domain: "Naise+", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "Cannot access the original video in Photos. Check Photos library access, then select the video again."
-            ])
-        }
+    private func originalPhotoVideoURL(for item: PhotosPickerItem) async throws -> URL? {
+        // The picker may not expose a Photos asset identifier (for example, limited
+        // library access or cloud-backed picker selections). In that case the caller
+        // requests the current representation through PhotosPicker's Transferable API.
+        guard let identifier = item.itemIdentifier else { return nil }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-        guard let photoAsset = assets.firstObject else {
-            throw NSError(domain: "Naise+", code: 7, userInfo: [
-                NSLocalizedDescriptionKey: "The original video is unavailable in Photos. Make sure the video is downloaded, then try again."
-            ])
-        }
+        guard let photoAsset = assets.firstObject else { return nil }
         let resources = PHAssetResource.assetResources(for: photoAsset)
         // .video is the camera-original resource. .fullSizeVideo is only a fallback
         // for assets whose original resource is not exposed (for example, edited assets).
         let resource = resources.first(where: { $0.type == .video })
             ?? resources.first(where: { $0.type == .fullSizeVideo })
-        guard let resource else {
-            throw NSError(domain: "Naise+", code: 8, userInfo: [
-                NSLocalizedDescriptionKey: "Photos did not provide an original video resource."
-            ])
-        }
+        guard let resource else { return nil }
 
         let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
         let destination = FileManager.default.temporaryDirectory
@@ -1386,7 +1378,21 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         guard !isSavingToPhotos, !processing else { return }
         guard let item else { return }
         do {
-            let url = try await originalPhotoVideoURL(for: item)
+            let originalURL = try await originalPhotoVideoURL(for: item)
+            let url: URL
+            if let originalURL {
+                url = originalURL
+            } else {
+                // Ask PhotosPicker for the current/original encoding rather than
+                // its automatic compatibility-transcoded representation.
+                let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
+                guard let fallbackURL = picked?.url else {
+                    throw NSError(domain: "Naise+", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "Could not load the selected video from Photos."
+                    ])
+                }
+                url = fallbackURL
+            }
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw NSError(domain: "Naise+", code: 4, userInfo: [NSLocalizedDescriptionKey: "Video track missing"] ) }
             let natural = try await track.load(.naturalSize)
