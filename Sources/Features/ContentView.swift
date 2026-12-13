@@ -537,8 +537,9 @@ private enum NaiseAPI {
             var chunkRequest = try request("uploads/\(uploadID)/chunks/\(chunkIndex)", base: base, token: token, method: "PUT")
             chunkRequest.timeoutInterval = 180
             chunkRequest.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let sentAtChunkStart = sentBefore
             let progressDelegate = NaiseUploadProgressDelegate { sent, _ in
-                onProgress(min(totalBytes, sentBefore + sent), totalBytes)
+                onProgress(min(totalBytes, sentAtChunkStart + sent), totalBytes)
             }
             let (chunkResponse, chunkHTTP) = try await session.upload(for: chunkRequest, from: chunk, delegate: progressDelegate)
             try validated(chunkHTTP, data: chunkResponse, expected: 200)
