@@ -1329,36 +1329,43 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         guard let photoAsset = assets.firstObject else { return nil }
         let resources = PHAssetResource.assetResources(for: photoAsset)
-        // Prefer the original camera video resource. fullSizeVideo may be a
-        // Photos-rendered/edited derivative with a smaller size or lower frame rate.
-        guard let resource = resources.first(where: { $0.type == .video })
-                ?? resources.first(where: { $0.type == .fullSizeVideo }) else { return nil }
+        // Compare the camera-original and Photos full-size resources instead of
+        // assuming the first resource is the largest/original representation.
+        let candidates = resources.filter { $0.type == .video || $0.type == .fullSizeVideo }
+        guard !candidates.isEmpty else { return nil }
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
-        let originalData: Data = try await withCheckedThrowingContinuation { continuation in
-            var data = Data()
-            PHAssetResourceManager.default().requestData(
-                for: resource,
-                options: options,
-                dataReceivedHandler: { data.append($0) },
-                completionHandler: { error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                    } else if data.isEmpty {
-                        continuation.resume(throwing: NSError(domain: "Naise+", code: 7, userInfo: [NSLocalizedDescriptionKey: "Original video resource is empty."]))
-                    } else {
-                        continuation.resume(returning: data)
+        var best: (resource: PHAssetResource, data: Data)?
+        for resource in candidates {
+            let data: Data = try await withCheckedThrowingContinuation { continuation in
+                var received = Data()
+                PHAssetResourceManager.default().requestData(
+                    for: resource,
+                    options: options,
+                    dataReceivedHandler: { received.append($0) },
+                    completionHandler: { error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if received.isEmpty {
+                            continuation.resume(throwing: NSError(domain: "Naise+", code: 7, userInfo: [NSLocalizedDescriptionKey: "Video resource is empty."]))
+                        } else {
+                            continuation.resume(returning: received)
+                        }
                     }
-                }
-            )
+                )
+            }
+            if best == nil || data.count > best!.data.count {
+                best = (resource, data)
+            }
         }
+        guard let original = best else { return nil }
 
-        let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
+        let ext = URL(fileURLWithPath: original.resource.originalFilename).pathExtension
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent("NaiseOriginal_\(UUID().uuidString)")
             .appendingPathExtension(ext.isEmpty ? "mov" : ext)
-        try originalData.write(to: destination, options: .atomic)
+        try original.data.write(to: destination, options: .atomic)
         return destination
     }
 
@@ -1380,7 +1387,11 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             let natural = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
-            let rate = try await track.load(.nominalFrameRate)
+            let nominalRate = Double(try await track.load(.nominalFrameRate))
+            let minimumFrameDuration = try await track.load(.minFrameDuration)
+            let minimumRate = minimumFrameDuration.seconds.isFinite && minimumFrameDuration.seconds > 0
+                ? 1.0 / minimumFrameDuration.seconds : 0
+            let rate = max(nominalRate, minimumRate)
             let duration = try await asset.load(.duration)
             let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard let originalBytes = (fileAttributes[.size] as? NSNumber)?.int64Value,
@@ -1394,7 +1405,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }
 
             clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
-                                 fps: Double(rate), duration: max(0, CMTimeGetSeconds(duration)),
+                                 fps: rate, duration: max(0, CMTimeGetSeconds(duration)),
                                  originalBytes: originalBytes)
             outputs = NaiseResultFiles()
             inputURL = url; player = nil; progress = 0; stage = "Ready"
