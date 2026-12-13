@@ -10,7 +10,7 @@ name: iOS Build (Unsigned IPA)
 
 on:
   push:
-    branches: [main]
+    branches: [main, integrate-import-fix-20261212]
     paths-ignore:
       - "docs/**"
       - "**.md"
