@@ -238,10 +238,53 @@ private struct NaiseClipInfo {
         return ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)
     }
     var fpsLabel: String {
-        guard fps.isFinite, fps > 0 else { return "—" }
+        guard fps.isFinite, fps > 0 else { return "Unavailable" }
         return fps.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
     }
     var label: String { "\(width)×\(height) · \(fpsLabel) · \(Int(duration.rounded()))s" }
+
+    // Average FPS is the actual number of decoded video samples divided by
+    // the asset duration. nominalFrameRate/minFrameDuration can misreport VFR.
+    static func measuredFrameRate(frameCount: Int64, duration: Double) -> Double? {
+        guard frameCount > 0, duration.isFinite, duration > 0 else { return nil }
+        let value = Double(frameCount) / duration
+        return value.isFinite && value > 0 ? value : nil
+    }
+
+    static func readAverageFrameRate(from url: URL, duration: Double) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+        return try await Task.detached(priority: .utility) {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else {
+                throw NSError(domain: "Naise+", code: 422, userInfo: [
+                    NSLocalizedDescriptionKey: "Unable to inspect original video frame samples."
+                ])
+            }
+            reader.add(output)
+            guard reader.startReading() else {
+                throw reader.error ?? NSError(domain: "Naise+", code: 422, userInfo: [
+                    NSLocalizedDescriptionKey: "Unable to start original video metadata inspection."
+                ])
+            }
+            var frameCount: Int64 = 0
+            while let sample = output.copyNextSampleBuffer() {
+                frameCount += Int64(CMSampleBufferGetNumSamples(sample))
+            }
+            guard reader.status == .completed,
+                  let measured = measuredFrameRate(frameCount: frameCount, duration: duration) else {
+                if reader.status == .failed {
+                    throw reader.error ?? NSError(domain: "Naise+", code: 422, userInfo: [
+                        NSLocalizedDescriptionKey: "Original video frame-rate inspection failed."
+                    ])
+                }
+                return nil
+            }
+            return measured
+        }.value
+    }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
 private struct NaiseShareSheet: UIViewControllerRepresentable {
@@ -1482,11 +1525,14 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             let natural = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
-            // Use AVFoundation's nominal track rate. minFrameDuration is the
-            // shortest observed frame interval and can overstate VFR footage FPS.
-            let nominalRate = Double(try await track.load(.nominalFrameRate))
-            let rate = nominalRate.isFinite && nominalRate > 0 ? nominalRate : 0
             let duration = try await asset.load(.duration)
+            let durationSeconds = CMTimeGetSeconds(duration)
+            // Measure actual samples across the full original track. Do not use
+            // nominalFrameRate or minFrameDuration as a substitute for VFR media.
+            let rate = try await NaiseClipInfo.readAverageFrameRate(
+                from: url,
+                duration: durationSeconds
+            ) ?? 0
 
             let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard let originalBytes = (fileAttributes[.size] as? NSNumber)?.int64Value,
@@ -1504,11 +1550,11 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 width: Int(abs(rotated.width)),
                 height: Int(abs(rotated.height)),
                 fps: rate,
-                duration: max(0, CMTimeGetSeconds(duration)),
+                duration: max(0, durationSeconds),
                 originalBytes: originalBytes
             )
 
-            importDiagnostic = "\(sourceLabel) · \(ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)) · \(rate) FPS · Asset ID: \(result.assetIdentifier == nil ? "unavailable" : "available")"
+            importDiagnostic = "\(sourceLabel) · \(ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)) · \(clip.fpsLabel) · Asset ID: \(result.assetIdentifier == nil ? "unavailable" : "available")"
             outputs = NaiseResultFiles()
             inputURL = url
             player = nil
