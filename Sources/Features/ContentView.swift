@@ -517,45 +517,68 @@ private enum NaiseAPI {
         }
     }
     static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
-
-        try Task.checkCancellation()
-        let boundary = "Naise-\(UUID().uuidString)"
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".multipart")
-        defer { try? FileManager.default.removeItem(at: path) }
-        FileManager.default.createFile(atPath: path.path, contents: nil)
-        let output = try FileHandle(forWritingTo: path)
-        defer { try? output.close() }
-        func write(_ value: String) throws { try output.write(contentsOf: Data(value.utf8)) }
-        func field(_ name: String, _ value: String) throws {
-            try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
+        guard let size = attributes[.size] as? NSNumber,
+              size.int64Value > 0,
+              size.int64Value <= 300 * 1024 * 1024 else {
+            throw NSError(domain: "Naise+", code: 413,
+                          userInfo: [NSLocalizedDescriptionKey: "Video must be between 1 byte and 300 MiB."])
         }
-        try field("resolution", resolution)
-        try field("fps", String(fps))
-        try field("hdr_mode", hdrMode)
-        try field("vivid_mode", vividMode)
-        try field("denoise_mode", denoiseMode)
-        try field("platform", platform)
-        try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"input.mov\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        let totalBytes = size.int64Value
+        let chunkBytes = 8 * 1024 * 1024
+        try await reserveUpload(id: uploadID, totalBytes: totalBytes, base: base, token: token)
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
-        while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+        var sentBefore: Int64 = 0
+        var chunkIndex = 0
+        while true {
             try Task.checkCancellation()
-            try output.write(contentsOf: chunk)
+            guard let chunk = try input.read(upToCount: chunkBytes), !chunk.isEmpty else { break }
+            var chunkRequest = try request("uploads/\(uploadID)/chunks/\(chunkIndex)", base: base, token: token, method: "PUT")
+            chunkRequest.timeoutInterval = 180
+            chunkRequest.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let progressDelegate = NaiseUploadProgressDelegate { sent, _ in
+                onProgress(min(totalBytes, sentBefore + sent), totalBytes)
+            }
+            let (chunkResponse, chunkHTTP) = try await session.upload(for: chunkRequest, from: chunk, delegate: progressDelegate)
+            try validated(chunkHTTP, data: chunkResponse, expected: 200)
+            sentBefore += Int64(chunk.count)
+            onProgress(sentBefore, totalBytes)
+            chunkIndex += 1
+        }
+        guard sentBefore == totalBytes else {
+            throw NSError(domain: "Naise+", code: 422,
+                          userInfo: [NSLocalizedDescriptionKey: "Upload ended before all video bytes were sent."])
         }
         try Task.checkCancellation()
-        try write("\r\n--\(boundary)--\r\n")
-        try output.synchronize()
-        var req = try request("process", base: base, token: token, method: "POST")
-        req.timeoutInterval = 1800
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.setValue(uploadID, forHTTPHeaderField: "X-Upload-ID")
-        let progressDelegate = NaiseUploadProgressDelegate(onProgress: onProgress)
-        let (data, response) = try await session.upload(for: req, fromFile: path, delegate: progressDelegate)
+
+        let boundary = "Naise-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("resolution", resolution)
+        field("fps", String(fps))
+        field("hdr_mode", hdrMode)
+        field("vivid_mode", vividMode)
+        field("denoise_mode", denoiseMode)
+        field("platform", platform)
+        body.append(Data("--\(boundary)--\r\n".utf8))
+        var processRequest = try request("process", base: base, token: token, method: "POST")
+        processRequest.timeoutInterval = 1800
+        processRequest.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        processRequest.setValue(uploadID, forHTTPHeaderField: "X-Upload-ID")
+        let (data, response) = try await session.upload(for: processRequest, from: body)
         try validated(response, data: data, expected: 202)
         return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
     }
-    static func reserveUpload(id: String, base: String, token: String) async throws {
-        let req = try request("uploads/\(id)", base: base, token: token, method: "POST")
+    static func reserveUpload(id: String, totalBytes: Int64, base: String, token: String) async throws {
+        var req = try request("uploads/\(id)", base: base, token: token, method: "POST")
+        guard var components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false) else {
+            throw NSError(domain: "Naise+", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid upload reservation URL."])
+        }
+        components.queryItems = [URLQueryItem(name: "total_bytes", value: String(totalBytes))]
+        req.url = components.url
         let (data, response) = try await session.data(for: req)
         try validated(response, data: data, expected: 200)
     }
@@ -1733,9 +1756,9 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
             guard let size = attributes[.size] as? NSNumber,
                   size.int64Value > 0,
-                  size.int64Value <= 100_000_000 else {
+                  size.int64Value <= 300 * 1024 * 1024 else {
 
-                failure = "Video exceeds the 100 MB upload limit or is empty."
+                failure = "Video exceeds the 300 MiB upload limit or is empty."
                 return
             }
 
@@ -1771,10 +1794,6 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             var uploadCompleted = false
 
             do {
-
-                // The backend requires an upload reservation before accepting the multipart body.
-                try await NaiseAPI.reserveUpload(id: uploadID, base: base, token: token)
-                try Task.checkCancellation()
 
                 let job = try await NaiseAPI.upload(
                     video: inputURL,
