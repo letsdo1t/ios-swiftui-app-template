@@ -1000,10 +1000,7 @@ struct ContentView: View {
                         ("square.stack.3d.up", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate")
                     ])
                     VStack(spacing: 0) {
-                        metadataRow("File Name", value: inputURL == nil ? "—" : clip.fileName)
-                        metadataRow("Device", value: inputURL == nil ? "—" : clip.deviceModel)
                         metadataRow("Codec", value: inputURL == nil ? "—" : clip.codec)
-                        metadataRow("Camera / Lens", value: inputURL == nil ? "—" : clip.cameraDetails)
                         metadataRow("Color / HDR", value: inputURL == nil ? "—" : clip.color)
                     }
                     .padding(.horizontal, 14)
