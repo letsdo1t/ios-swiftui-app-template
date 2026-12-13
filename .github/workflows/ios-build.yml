@@ -75,6 +75,24 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      - name: Verify Photos privacy usage descriptions
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No built .app found for privacy validation."
+            exit 1
+          fi
+          INFO_PLIST="$APP_PATH/Info.plist"
+          for KEY in NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription; do
+            VALUE=$(/usr/libexec/PlistBuddy -c "Print :$KEY" "$INFO_PLIST" 2>/dev/null || true)
+            if [ -z "$VALUE" ]; then
+              echo "::error::Missing required $KEY in generated Info.plist."
+              exit 1
+            fi
+            echo "Verified $KEY"
+          done
+
       - name: Package unsigned IPA
         id: package
         env:
