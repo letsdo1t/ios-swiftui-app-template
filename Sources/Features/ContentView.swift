@@ -237,7 +237,11 @@ private struct NaiseClipInfo {
         guard originalBytes > 0 else { return "—" }
         return ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)
     }
-    var label: String { "\(width)×\(height) · \(Int(fps.rounded())) FPS · \(Int(duration.rounded()))s" }
+    var fpsLabel: String {
+        guard fps.isFinite, fps > 0 else { return "—" }
+        return fps.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
+    }
+    var label: String { "\(width)×\(height) · \(fpsLabel) · \(Int(duration.rounded()))s" }
 }
 private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
 private struct NaiseShareSheet: UIViewControllerRepresentable {
@@ -870,7 +874,7 @@ struct ContentView: View {
                     statTriple([
                         ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
                         ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
-                        ("square.stack.3d.up", inputURL == nil ? "—" : "\(Int(clip.fps.rounded())) FPS", "Frame Rate")
+                        ("square.stack.3d.up", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate")
                     ])
                 }
             }
@@ -1478,11 +1482,10 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             let natural = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
+            // Use AVFoundation's nominal track rate. minFrameDuration is the
+            // shortest observed frame interval and can overstate VFR footage FPS.
             let nominalRate = Double(try await track.load(.nominalFrameRate))
-            let minimumFrameDuration = try await track.load(.minFrameDuration)
-            let minimumRate = minimumFrameDuration.seconds.isFinite && minimumFrameDuration.seconds > 0
-                ? 1.0 / minimumFrameDuration.seconds : 0
-            let rate = max(nominalRate, minimumRate)
+            let rate = nominalRate.isFinite && nominalRate > 0 ? nominalRate : 0
             let duration = try await asset.load(.duration)
 
             let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
