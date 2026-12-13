@@ -1840,6 +1840,17 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
             } catch {
 
+                if !uploadCompleted, !activeUploadID.isEmpty {
+                    // Best-effort cleanup for failed uploads so partial chunks do not
+                    // remain staged until the server's one-hour expiry.
+                    await NaiseAPI.cancelUpload(
+                        id: activeUploadID,
+                        base: base,
+                        token: token
+                    )
+                    activeUploadID = ""
+                }
+
                 if Task.isCancelled {
 
                     stage = "Interrupted"
