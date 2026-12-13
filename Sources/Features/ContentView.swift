@@ -12,6 +12,40 @@ import CoreVideo
 // POST /process -> 202 {job_id}; GET /jobs/{id}; GET /jobs/{id}/download.
 // This is an app UI + client integration, not an implementation of RIFE/NVENC.
 
+private struct NaiseVideoPicker: UIViewControllerRepresentable {
+    let onPick: (PHPickerResult?) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
+        configuration.filter = .videos
+        configuration.selectionLimit = 1
+        configuration.preferredAssetRepresentationMode = .current
+
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPick: (PHPickerResult?) -> Void
+
+        init(onPick: @escaping (PHPickerResult?) -> Void) {
+            self.onPick = onPick
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true) {
+                self.onPick(results.first)
+            }
+        }
+    }
+}
 private struct NaisePickedVideo: Transferable {
     let url: URL
     static var transferRepresentation: some TransferRepresentation {
@@ -520,10 +554,11 @@ struct ContentView: View {
     @State private var lastJobID = ""
     @State private var lastJobBase = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
-    @State private var selected: PhotosPickerItem?
+    @State private var showVideoPicker = false
     @State private var inputURL: URL?
     @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
+    @State private var importDiagnostic = ""
     @State private var platform = "WhatsApp"
     @State private var resolution = "1080p"
     @State private var selectedFPS = 60
@@ -581,7 +616,12 @@ struct ContentView: View {
         .background { appBackground.ignoresSafeArea() }
         .foregroundStyle(ink)
         .tint(accent)
-        .onChange(of: selected) { _, next in Task { await importVideo(next) } }
+        .sheet(isPresented: $showVideoPicker) {
+            NaiseVideoPicker { result in
+                guard let result else { return }
+                Task { await importVideo(result) }
+            }
+        }
         .sheet(isPresented: $settings) { serverSettings }
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
         .sheet(isPresented: $showResultPlayer) {
@@ -834,13 +874,21 @@ struct ContentView: View {
                     ])
                 }
             }
-
-            PhotosPicker(selection: $selected, matching: .videos) {
+            Button {
+                showVideoPicker = true
+            } label: {
                 metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
             }
             .buttonStyle(.plain)
             .disabled(processing || isSavingToPhotos)
-        }
+
+            if !importDiagnostic.isEmpty {
+                Text(importDiagnostic)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }}
     }
 
     // MARK: Enhance
@@ -1326,11 +1374,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }
         }
     }
-    private func originalPhotoVideoURL(for item: PhotosPickerItem) async throws -> URL? {
-        // The picker may not expose a Photos asset identifier (for example, limited
-        // library access or cloud-backed picker selections). In that case the caller
-        // requests the current representation through PhotosPicker's Transferable API.
-        guard let identifier = item.itemIdentifier else { return nil }
+    private func originalPhotoVideoURL(for identifier: String?) async throws -> URL? {
+        guard let identifier, !identifier.isEmpty else { return nil }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         guard let photoAsset = assets.firstObject else { return nil }
         let resources = PHAssetResource.assetResources(for: photoAsset)
@@ -1373,27 +1418,63 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         }
     }
 
-    @MainActor private func importVideo(_ item: PhotosPickerItem?) async {
-        guard !isSavingToPhotos, !processing else { return }
-        guard let item else { return }
+    private func copyPickerVideo(from provider: NSItemProvider) async throws -> URL {
+        let typeIdentifier = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+            ? UTType.movie.identifier : UTType.video.identifier
+
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { sourceURL, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let sourceURL else {
+                    continuation.resume(throwing: NSError(
+                        domain: "Naise+", code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "Photos could not provide the selected video."]
+                    ))
+                    return
+                }
+
+                let ext = sourceURL.pathExtension.isEmpty ? "mov" : sourceURL.pathExtension
+                let destination = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("NaisePicker_\(UUID().uuidString)")
+                    .appendingPathExtension(ext)
+
+                do {
+                    try FileManager.default.copyItem(at: sourceURL, to: destination)
+                    continuation.resume(returning: destination)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    @MainActor private func importVideo(_ result: PHPickerResult?) async {
+        guard !isSavingToPhotos, !processing, let result else { return }
+        var importedURL: URL?
+
         do {
-            let originalURL = try await originalPhotoVideoURL(for: item)
+            let originalURL = try await originalPhotoVideoURL(for: result.assetIdentifier)
             let url: URL
+            let sourceLabel: String
+
             if let originalURL {
                 url = originalURL
+                sourceLabel = "Photos asset resource"
             } else {
-                // Ask PhotosPicker for the current/original encoding rather than
-                // its automatic compatibility-transcoded representation.
-                let picked = try await item.loadTransferable(type: NaisePickedVideo.self)
-                guard let fallbackURL = picked?.url else {
-                    throw NSError(domain: "Naise+", code: 3, userInfo: [
-                        NSLocalizedDescriptionKey: "Could not load the selected video from Photos."
-                    ])
-                }
-                url = fallbackURL
+                url = try await copyPickerVideo(from: result.itemProvider)
+                sourceLabel = "PHPicker current representation"
             }
+            importedURL = url
+
             let asset = AVURLAsset(url: url)
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw NSError(domain: "Naise+", code: 4, userInfo: [NSLocalizedDescriptionKey: "Video track missing"] ) }
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw NSError(domain: "Naise+", code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "Video track missing"])
+            }
+
             let natural = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
@@ -1403,25 +1484,40 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 ? 1.0 / minimumFrameDuration.seconds : 0
             let rate = max(nominalRate, minimumRate)
             let duration = try await asset.load(.duration)
+
             let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard let originalBytes = (fileAttributes[.size] as? NSNumber)?.int64Value,
                   originalBytes > 0 else {
                 throw NSError(domain: "Naise+", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: "Could not read original video file size."])
+                    userInfo: [NSLocalizedDescriptionKey: "Could not read imported video file size."])
             }
-            guard !processing, !isSavingToPhotos, selected == item else {
+
+            guard !processing, !isSavingToPhotos else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
 
-            clip = NaiseClipInfo(width: Int(abs(rotated.width)), height: Int(abs(rotated.height)),
-                                 fps: rate, duration: max(0, CMTimeGetSeconds(duration)),
-                                 originalBytes: originalBytes)
+            clip = NaiseClipInfo(
+                width: Int(abs(rotated.width)),
+                height: Int(abs(rotated.height)),
+                fps: rate,
+                duration: max(0, CMTimeGetSeconds(duration)),
+                originalBytes: originalBytes
+            )
+
+            importDiagnostic = "\(sourceLabel) · \(ByteCountFormatter.string(fromByteCount: originalBytes, countStyle: .file)) · \(rate) FPS · Asset ID: \(result.assetIdentifier == nil ? "unavailable" : "available")"
             outputs = NaiseResultFiles()
-            inputURL = url; player = nil; progress = 0; stage = "Ready"
+            inputURL = url
+            player = nil
+            progress = 0
+            stage = "Ready"
             page = 1
-        } catch { failure = error.localizedDescription }
+        } catch {
+            if let importedURL { try? FileManager.default.removeItem(at: importedURL) }
+            failure = error.localizedDescription
+        }
     }
+
     @MainActor
     private func beginProcessing() {
 
