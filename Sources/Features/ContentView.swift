@@ -1227,7 +1227,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             } else if file.variant == .whatsapp && stage == "WhatsApp SDR compatibility copy" {
                 subtitle = "HDR encoding unavailable. SDR compatibility copy ready."
             } else {
-                subtitle = saved ? "\(file.variant.rawValue) saved to Photos." : "\(file.variant.rawValue) ready to save or share."
+                subtitle = saved ? "Video saved to Photos." : "Video ready to save or share."
             }
         } else {
             subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
