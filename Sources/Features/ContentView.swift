@@ -686,8 +686,10 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("naiseServerURL") private var serverURL = ""
     @State private var serverToken = ""
-    @State private var lastJobID = ""
-    @State private var lastJobBase = ""
+    // Persist only the backend job identity so an interrupted app session can reconnect.
+    // The backend remains the source of truth; output files are downloaded again after relaunch.
+    @AppStorage("naiseLastJobID") private var lastJobID = ""
+    @AppStorage("naiseLastJobBase") private var lastJobBase = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var showVideoPicker = false
     @State private var inputURL: URL?
@@ -773,11 +775,7 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: { Text(clip.label) }
         .task {
-            // Clear stale job records left by previous app builds.
-            UserDefaults.standard.removeObject(forKey: "naiseLastJobID")
-            UserDefaults.standard.removeObject(forKey: "naiseLastJobBase")
-            lastJobID = ""
-            lastJobBase = ""
+            // Restore credentials and reconnect to a persisted backend job when one exists.
             serverToken = NaiseKeychain.loadAndMigrate()
             await resumeJobIfNeeded()
         }
