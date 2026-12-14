@@ -1835,6 +1835,17 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
             } catch is CancellationError {
 
+                // A task can be cancelled by the system as well as by the Cancel button.
+                // Always release a still-reserved upload so partial chunks do not remain
+                // on the backend until its expiry window. DELETE is intentionally
+                // idempotent: the Cancel button may already have sent it.
+                if !uploadCompleted, !activeUploadID.isEmpty {
+                    await NaiseAPI.cancelUpload(
+                        id: activeUploadID,
+                        base: base,
+                        token: token
+                    )
+                }
                 activeUploadID = ""
                 stage = "Cancelled"
 
