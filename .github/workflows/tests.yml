@@ -6,6 +6,11 @@ name: Unit Tests (Simulator)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main, integrate-import-fix-20261212]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
   pull_request:
     branches: [main]
     paths-ignore:
