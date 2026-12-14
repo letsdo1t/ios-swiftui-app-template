@@ -520,9 +520,9 @@ private enum NaiseAPI {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
-              size.int64Value <= 60 * 1024 * 1024 else {
+              size.int64Value <= 300 * 1024 * 1024 else {
             throw NSError(domain: "Naise+", code: 413,
-                          userInfo: [NSLocalizedDescriptionKey: "Video must be between 1 byte and 60 MiB."])
+                          userInfo: [NSLocalizedDescriptionKey: "Video must be between 1 byte and 300 MiB."])
         }
         let totalBytes = size.int64Value
         let chunkBytes = 8 * 1024 * 1024
@@ -1757,9 +1757,9 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
             guard let size = attributes[.size] as? NSNumber,
                   size.int64Value > 0,
-                  size.int64Value <= 60 * 1024 * 1024 else {
+                  size.int64Value <= 300 * 1024 * 1024 else {
 
-                failure = "Video exceeds the 60 MiB upload limit or is empty."
+                failure = "Video exceeds the 300 MiB upload limit or is empty."
                 return
             }
 
