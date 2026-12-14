@@ -5,8 +5,10 @@ import CoreGraphics
 
 final class NaisePlusTests: XCTestCase {
     func testMeasuredAverageFrameRateUsesActualFrameCountAndDuration() {
+        let measured = NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: 12.008)
+        XCTAssertNotNil(measured)
         XCTAssertEqual(
-            NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: 12.008),
+            measured ?? .nan,
             59.96002664890073,
             accuracy: 0.000001
         )
