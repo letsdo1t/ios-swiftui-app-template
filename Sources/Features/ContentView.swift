@@ -689,7 +689,6 @@ struct ContentView: View {
     @State private var importDiagnostic = ""
     @State private var platform = "WhatsApp"
     @State private var resolution = "1080p"
-    @State private var selectedFPS = 60
     @State private var activeUploadID = ""
     @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
@@ -1651,19 +1650,6 @@ struct ContentView: View {
                 return
             }
 
-            let selectedResourceName: String = {
-                if let identifier = result.assetIdentifier {
-                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-                    if let photoAsset = assets.firstObject,
-                       let resource = PHAssetResource.assetResources(for: photoAsset).first(where: {
-                           $0.type == .video || $0.type == .fullSizeVideo
-                       }) {
-                        return resource.originalFilename
-                    }
-                }
-                return url.lastPathComponent
-            }()
-
             clip = NaiseClipInfo(
                 codec: metadata.codec,
                 color: metadata.color,
@@ -1723,7 +1709,7 @@ struct ContentView: View {
             return
         }
 
-        guard ["1080p", "4K"].contains(resolution), selectedFPS == 60 else {
+        guard ["1080p", "4K"].contains(resolution) else {
             failure = "Select 1080p or 4K at 60 FPS."
             return
         }
@@ -1765,7 +1751,7 @@ struct ContentView: View {
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
         let selectedResolution = resolution
-        let selectedFrameRate = selectedFPS
+        let selectedFrameRate = 60
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
         let selectedHdrMode = hdrEnabled ? "on" : "off"
