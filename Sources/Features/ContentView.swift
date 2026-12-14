@@ -689,6 +689,7 @@ struct ContentView: View {
     @State private var importDiagnostic = ""
     @State private var platform = "WhatsApp"
     @State private var resolution = "1080p"
+    @State private var selectedFrameRate = 60
     @State private var activeUploadID = ""
     @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
@@ -1137,8 +1138,12 @@ struct ContentView: View {
                 settingsRow("play.rectangle", title: "Resolution", subtitle: "Choose output resolution") {
                     segmented(["1080p", "4K"], selection: resolution) { resolution = $0 }
                 }
-                settingsRow("film", title: "Frame Rate", subtitle: "Fixed export frame rate") {
-                    Text("60 FPS").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
+                settingsRow("film", title: "Frame Rate", subtitle: "Choose output frame rate") {
+                    segmented(["30 FPS", "60 FPS"], selection: "\(selectedFrameRate) FPS") { value in
+                        if let rate = Int(value.split(separator: " ").first ?? "") , [30, 60].contains(rate) {
+                            selectedFrameRate = rate
+                        }
+                    }
                 }
             }
             aiEnhancementCard
@@ -1709,8 +1714,8 @@ struct ContentView: View {
             return
         }
 
-        guard ["1080p", "4K"].contains(resolution) else {
-            failure = "Select 1080p or 4K at 60 FPS."
+        guard ["1080p", "4K"].contains(resolution), [30, 60].contains(selectedFrameRate) else {
+            failure = "Select 1080p or 4K and choose 30 or 60 FPS."
             return
         }
 
@@ -1751,7 +1756,7 @@ struct ContentView: View {
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
         let selectedResolution = resolution
-        let selectedFrameRate = 60
+        let selectedFrameRate = selectedFrameRate
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
         let selectedHdrMode = hdrEnabled ? "on" : "off"
