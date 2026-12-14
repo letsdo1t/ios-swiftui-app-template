@@ -661,11 +661,12 @@ private enum NaiseAPI {
         )
 
         guard let size = attributes[.size] as? NSNumber,
-              size.int64Value > 0 else {
+              size.int64Value > 0,
+              size.int64Value <= 32_000_000 else {
             throw NSError(
                 domain: "Naise+",
-                code: 6,
-                userInfo: [NSLocalizedDescriptionKey: "Downloaded video is empty."]
+                code: 422,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid Master Enhanced video size. Expected 1 byte to 32 MB."]
             )
         }
 
