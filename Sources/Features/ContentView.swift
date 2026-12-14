@@ -1974,13 +1974,15 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 case "processing":
                     stage = status.whatsapp_state == "processing" ? "Preparing WhatsApp copy" : status.stage ?? "Processing"
                 case "ready":
-                    lastJobID = ""
-                    lastJobBase = ""
+                    // Keep the job identity until at least one output is safely downloaded.
+                    // Otherwise a transient/invalid download would make reconnect impossible.
                     guard outputs.selected != nil else {
                         throw NSError(domain: "Naise+", code: 422, userInfo: [
-                            NSLocalizedDescriptionKey: outputs.errors[.master] ?? "No valid video was downloaded."
+                            NSLocalizedDescriptionKey: outputs.errors[.master] ?? "No valid video was downloaded. Reconnect to retry the download."
                         ])
                     }
+                    lastJobID = ""
+                    lastJobBase = ""
                     progress = 100
                     stage = status.whatsapp_fallback == true
                         ? "WhatsApp SDR compatibility copy"
