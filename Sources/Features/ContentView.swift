@@ -227,10 +227,7 @@ struct NaiseResultFiles {
 }
 
 struct NaiseClipInfo {
-    var fileName = "Unavailable"
-    var deviceModel = "Unavailable"
     var codec = "Unavailable"
-    var cameraDetails = "Unavailable"
     var color = "Unavailable"
     var width = 0
     var height = 0
@@ -276,7 +273,7 @@ struct NaiseClipInfo {
     }
 
     static func readMetadata(asset: AVAsset, track: AVAssetTrack) async throws
-        -> (device: String, codec: String, camera: String, color: String) {
+        -> (codec: String, color: String) {
         let items = try await asset.load(.metadata)
         let descriptions = try await track.load(.formatDescriptions)
         let evidence = descriptions.map { NaiseLocalOutput.ColorEvidence($0) }
@@ -291,19 +288,11 @@ struct NaiseClipInfo {
         default: codec = rawCodec.isEmpty ? "Unavailable" : rawCodec.uppercased()
         }
 
-        let device = metadataValue(items, matching: ["com.apple.quicktime.model"])
-            ?? "Unavailable"
-
-        let focal = metadataValue(items, matching: ["focallength", "focal-length", "focal length"])
-        let aperture = metadataValue(items, matching: ["fnumber", "f-number", "aperture"])
-        let lens = metadataValue(items, matching: ["lensmodel", "lens-model", "lens model"])
-        let cameraParts = [lens, focal, aperture].compactMap { $0 }
-        let camera = cameraParts.isEmpty ? "Unavailable" : cameraParts.joined(separator: " · ")
         let hasDolbyVision = rawCodec == "dvh1" || rawCodec == "dvhe" ||
             metadataValue(items, matching: ["dolby vision", "dolbyvision"]) != nil
         let color = hasDolbyVision ? "Dolby Vision" : NaiseLocalOutput.colorLabel(evidence)
 
-        return (device, codec, camera, color)
+        return (codec, color)
     }
 
     // Average FPS is the actual number of decoded video samples divided by
@@ -700,7 +689,7 @@ struct ContentView: View {
     @State private var importDiagnostic = ""
     @State private var platform = "WhatsApp"
     @State private var resolution = "1080p"
-    @State private var selectedFPS = 60
+    @State private var selectedFrameRate = 60
     @State private var activeUploadID = ""
     @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
@@ -1146,11 +1135,15 @@ struct ContentView: View {
                         .foregroundStyle(ink)
                     }
                 }.buttonStyle(.plain)
-                settingsRow("play.rectangle", title: "Resolution", subtitle: "Higher quality, larger size") {
-                    Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
+                settingsRow("play.rectangle", title: "Resolution", subtitle: "Choose output resolution") {
+                    segmented(["1080p", "4K"], selection: resolution) { resolution = $0 }
                 }
-                settingsRow("film", title: "Frame Rate", subtitle: "Smoother motion") {
-segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
+                settingsRow("film", title: "Frame Rate", subtitle: "Choose output frame rate") {
+                    segmented(["30 FPS", "60 FPS"], selection: "\(selectedFrameRate) FPS") { value in
+                        if let rate = Int(value.split(separator: " ").first ?? "") , [30, 60].contains(rate) {
+                            selectedFrameRate = rate
+                        }
+                    }
                 }
             }
             aiEnhancementCard
@@ -1662,24 +1655,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                 return
             }
 
-            let selectedResourceName: String = {
-                if let identifier = result.assetIdentifier {
-                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-                    if let photoAsset = assets.firstObject,
-                       let resource = PHAssetResource.assetResources(for: photoAsset).first(where: {
-                           $0.type == .video || $0.type == .fullSizeVideo
-                       }) {
-                        return resource.originalFilename
-                    }
-                }
-                return url.lastPathComponent
-            }()
-
             clip = NaiseClipInfo(
-                fileName: selectedResourceName,
-                deviceModel: metadata.device,
                 codec: metadata.codec,
-                cameraDetails: metadata.camera,
                 color: metadata.color,
                 width: Int(abs(rotated.width)),
                 height: Int(abs(rotated.height)),
@@ -1737,8 +1714,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             return
         }
 
-        guard resolution == "1080p", [30, 60].contains(selectedFPS) else {
-            failure = "Select 1080p and 30 or 60 FPS."
+        guard ["1080p", "4K"].contains(resolution), [30, 60].contains(selectedFrameRate) else {
+            failure = "Select 1080p or 4K and choose 30 or 60 FPS."
             return
         }
 
@@ -1778,8 +1755,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         player = nil
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
-        let selectedResolution = "1080p"
-        let selectedFrameRate = selectedFPS
+        let selectedResolution = resolution
+        let selectedFrameRate = selectedFrameRate
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
         let selectedHdrMode = hdrEnabled ? "on" : "off"
@@ -2133,7 +2110,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
 
         let job = lastJobID
 
-        let base = lastJobBase
+        var base = lastJobBase
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let currentBase = serverURL
@@ -2142,18 +2119,34 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         let token = serverToken
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard base == currentBase else {
-
-            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
-
+        guard !currentBase.isEmpty else {
+            failure = "Enter your current HTTPS server URL before reconnecting."
+            settings = true
             return
         }
 
         guard !token.isEmpty else {
-
             failure = "Enter your API key before reconnecting."
-
+            settings = true
             return
+        }
+
+        // A Cloudflare Quick Tunnel URL may change after restart. Verify the
+        // persisted job against the new endpoint before updating its saved URL.
+        if base != currentBase {
+            do {
+                _ = try await NaiseAPI.status(
+                    job: job,
+                    base: currentBase,
+                    token: token
+                )
+                base = currentBase
+                lastJobBase = currentBase
+            } catch {
+                failure = "Cannot verify the saved job on the current tunnel. Check that it points to the same running Naise+ server. \(error.localizedDescription)"
+                settings = true
+                return
+            }
         }
 
         if outputs.jobID != job {

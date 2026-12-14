@@ -7,7 +7,7 @@ name: Unit Tests (Simulator)
 on:
   workflow_dispatch:
   push:
-    branches: [main, integrate-import-fix-20261212]
+    branches: [main, integrate-import-fix-20261212, naiseplus-complete-fix-20261214]
     paths-ignore:
       - "docs/**"
       - "**.md"

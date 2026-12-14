@@ -10,7 +10,7 @@ name: iOS Build (Unsigned IPA)
 
 on:
   push:
-    branches: [main, integrate-import-fix-20261212]
+    branches: [main, integrate-import-fix-20261212, naiseplus-complete-fix-20261214]
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -26,7 +26,7 @@ permissions:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 40
 
     steps:
