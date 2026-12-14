@@ -660,13 +660,14 @@ private enum NaiseAPI {
             atPath: tempURL.path
         )
 
+        // Master exports for social platforms are not subject to the WhatsApp 32 MB cap.
+        // The WhatsApp derivative is validated separately in downloadWhatsApp().
         guard let size = attributes[.size] as? NSNumber,
-              size.int64Value > 0,
-              size.int64Value <= 32_000_000 else {
+              size.int64Value > 0 else {
             throw NSError(
                 domain: "Naise+",
                 code: 422,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid Master Enhanced video size. Expected 1 byte to 32 MB."]
+                userInfo: [NSLocalizedDescriptionKey: "Master video download is empty or invalid."]
             )
         }
 
