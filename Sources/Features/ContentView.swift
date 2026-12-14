@@ -2110,7 +2110,7 @@ struct ContentView: View {
 
         let job = lastJobID
 
-        let base = lastJobBase
+        var base = lastJobBase
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let currentBase = serverURL
@@ -2119,18 +2119,34 @@ struct ContentView: View {
         let token = serverToken
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard base == currentBase else {
-
-            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
-
+        guard !currentBase.isEmpty else {
+            failure = "Enter your current HTTPS server URL before reconnecting."
+            settings = true
             return
         }
 
         guard !token.isEmpty else {
-
             failure = "Enter your API key before reconnecting."
-
+            settings = true
             return
+        }
+
+        // A Cloudflare Quick Tunnel URL may change after restart. Verify the
+        // persisted job against the new endpoint before updating its saved URL.
+        if base != currentBase {
+            do {
+                _ = try await NaiseAPI.status(
+                    job: job,
+                    base: currentBase,
+                    token: token
+                )
+                base = currentBase
+                lastJobBase = currentBase
+            } catch {
+                failure = "Cannot verify the saved job on the current tunnel. Check that it points to the same running Naise+ server. \(error.localizedDescription)"
+                settings = true
+                return
+            }
         }
 
         if outputs.jobID != job {
