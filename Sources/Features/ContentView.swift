@@ -227,10 +227,7 @@ struct NaiseResultFiles {
 }
 
 struct NaiseClipInfo {
-    var fileName = "Unavailable"
-    var deviceModel = "Unavailable"
     var codec = "Unavailable"
-    var cameraDetails = "Unavailable"
     var color = "Unavailable"
     var width = 0
     var height = 0
@@ -276,7 +273,7 @@ struct NaiseClipInfo {
     }
 
     static func readMetadata(asset: AVAsset, track: AVAssetTrack) async throws
-        -> (device: String, codec: String, camera: String, color: String) {
+        -> (codec: String, color: String) {
         let items = try await asset.load(.metadata)
         let descriptions = try await track.load(.formatDescriptions)
         let evidence = descriptions.map { NaiseLocalOutput.ColorEvidence($0) }
@@ -291,19 +288,11 @@ struct NaiseClipInfo {
         default: codec = rawCodec.isEmpty ? "Unavailable" : rawCodec.uppercased()
         }
 
-        let device = metadataValue(items, matching: ["com.apple.quicktime.model"])
-            ?? "Unavailable"
-
-        let focal = metadataValue(items, matching: ["focallength", "focal-length", "focal length"])
-        let aperture = metadataValue(items, matching: ["fnumber", "f-number", "aperture"])
-        let lens = metadataValue(items, matching: ["lensmodel", "lens-model", "lens model"])
-        let cameraParts = [lens, focal, aperture].compactMap { $0 }
-        let camera = cameraParts.isEmpty ? "Unavailable" : cameraParts.joined(separator: " · ")
         let hasDolbyVision = rawCodec == "dvh1" || rawCodec == "dvhe" ||
             metadataValue(items, matching: ["dolby vision", "dolbyvision"]) != nil
         let color = hasDolbyVision ? "Dolby Vision" : NaiseLocalOutput.colorLabel(evidence)
 
-        return (device, codec, camera, color)
+        return (codec, color)
     }
 
     // Average FPS is the actual number of decoded video samples divided by
@@ -1146,11 +1135,11 @@ struct ContentView: View {
                         .foregroundStyle(ink)
                     }
                 }.buttonStyle(.plain)
-                settingsRow("play.rectangle", title: "Resolution", subtitle: "Higher quality, larger size") {
-                    Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
+                settingsRow("play.rectangle", title: "Resolution", subtitle: "Choose output resolution") {
+                    segmented(["1080p", "4K"], selection: resolution) { resolution = $0 }
                 }
-                settingsRow("film", title: "Frame Rate", subtitle: "Smoother motion") {
-segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
+                settingsRow("film", title: "Frame Rate", subtitle: "Fixed export frame rate") {
+                    Text("60 FPS").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
                 }
             }
             aiEnhancementCard
@@ -1676,10 +1665,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }()
 
             clip = NaiseClipInfo(
-                fileName: selectedResourceName,
-                deviceModel: metadata.device,
                 codec: metadata.codec,
-                cameraDetails: metadata.camera,
                 color: metadata.color,
                 width: Int(abs(rotated.width)),
                 height: Int(abs(rotated.height)),
@@ -1737,8 +1723,8 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             return
         }
 
-        guard resolution == "1080p", [30, 60].contains(selectedFPS) else {
-            failure = "Select 1080p and 30 or 60 FPS."
+        guard ["1080p", "4K"].contains(resolution), selectedFPS == 60 else {
+            failure = "Select 1080p or 4K at 60 FPS."
             return
         }
 
@@ -1778,7 +1764,7 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
         player = nil
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
-        let selectedResolution = "1080p"
+        let selectedResolution = resolution
         let selectedFrameRate = selectedFPS
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
