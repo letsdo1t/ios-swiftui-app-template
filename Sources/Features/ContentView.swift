@@ -573,6 +573,15 @@ private enum NaiseAPI {
         try validated(response, data: data, expected: 202)
         return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
     }
+    static func clearCache(base: String, token: String) async throws -> String {
+        let req = try request("cache/clear", base: base, token: token, method: "POST")
+        let (data, response) = try await session.data(for: req)
+        try validated(response, data: data, expected: 200)
+        let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let bytes = payload["bytes_cleared"] as? Int64 ?? Int64(payload["bytes_cleared"] as? Int ?? 0)
+        return String(format: "Cache cleared. %.2f MB released.", Double(bytes) / 1_000_000)
+    }
+
     static func reserveUpload(id: String, totalBytes: Int64, base: String, token: String) async throws {
         var req = try request("uploads/\(id)", base: base, token: token, method: "POST")
         guard var components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false) else {
@@ -711,6 +720,8 @@ struct ContentView: View {
     @State private var stage = "Ready"
     @State private var failure: String?
     @State private var settings = false
+    @State private var confirmingClearCache = false
+    @State private var clearingCache = false
     @State private var shareItem: NaiseShareItem?
     @State private var isSavingToPhotos = false
     @State private var player: AVPlayer?
@@ -1514,6 +1525,35 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                         .autocorrectionDisabled()
                     Text("Quick Tunnel addresses can change when restarted. Only use a server you control.").font(.caption)
                 }
+                Section("Storage & Cache") {
+                    Button {
+                        confirmingClearCache = true
+                    } label: {
+                        HStack {
+                            Text(clearingCache ? "Clearing Cache…" : "Clear Cache")
+                            Spacer()
+                            if clearingCache {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(clearingCache || processing || isSavingToPhotos)
+                    .confirmationDialog(
+                        "Clear temporary cache?",
+                        isPresented: $confirmingClearCache,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Clear Cache", role: .destructive) {
+                            Task { await clearTemporaryCache() }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Only files inside the dedicated Naise+ cache folder on the server will be removed. Original videos, exported videos, active jobs, uploads and recovery files will be kept.")
+                    }
+                    Text("Only the dedicated server cache is cleared. Your videos and recovery data are kept.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Section("Processing") {
                     Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
                     if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
@@ -1535,6 +1575,20 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
             }
         }
     }
+    @MainActor
+    private func clearTemporaryCache() async {
+        guard !clearingCache else { return }
+        clearingCache = true
+        defer { clearingCache = false }
+
+        do {
+            let message = try await NaiseAPI.clearCache(base: serverURL, token: serverToken)
+            failure = message
+        } catch {
+            failure = "Could not clear cache: \(error.localizedDescription)"
+        }
+    }
+
     private func originalPhotoVideoURL(for identifier: String?) async throws -> URL? {
         guard let identifier, !identifier.isEmpty else { return nil }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
