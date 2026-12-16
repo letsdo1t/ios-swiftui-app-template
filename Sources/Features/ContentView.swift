@@ -1548,9 +1548,9 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Only files inside the dedicated Naise+ cache folder on the server will be removed. Original videos, exported videos, active jobs, uploads and recovery files will be kept.")
+                        Text("Completed temporary server jobs and their temporary exported videos will be removed. Active jobs, active uploads, original videos in Photos and recovery files will be kept.")
                     }
-                    Text("Only the dedicated server cache is cleared. Your videos and recovery data are kept.")
+                    Text("Old temporary job files and exports are removed. Active jobs, uploads, Photos videos and recovery data are kept.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
