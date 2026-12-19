@@ -728,6 +728,7 @@ struct ContentView: View {
     @State private var activeTask: Task<Void, Never>?
     @State private var showInfo = false
     @State private var showResultPlayer = false
+    @State private var showLocalEditor = false
     @State private var split: CGFloat = 0.5
     @State private var chartDrawn: CGFloat = 0
     @State private var badgePop = false
@@ -774,6 +775,11 @@ struct ContentView: View {
         }
         .sheet(isPresented: $settings) { serverSettings }
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
+        .sheet(isPresented: $showLocalEditor) {
+            if let source = outputs.selected?.url {
+                NaiseLocalEditorView(sourceURL: source)
+            }
+        }
         .sheet(isPresented: $showResultPlayer) {
             if let player {
                 VideoPlayer(player: player)
@@ -1404,6 +1410,16 @@ segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS =
                     .frame(maxWidth: .infinity)
                     .frame(height: 430)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                Button { showLocalEditor = true } label: {
+                    Label("EDIT VIDEO", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .tracking(1.2)
+                        .foregroundStyle(secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .disabled(isSavingToPhotos)
 
                 glassButton(
                     isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
