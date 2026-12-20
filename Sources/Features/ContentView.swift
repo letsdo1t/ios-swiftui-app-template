@@ -733,6 +733,15 @@ struct ContentView: View {
     @State private var chartDrawn: CGFloat = 0
     @State private var badgePop = false
     @State private var sparklePulse = false
+    @State private var revealedPage = -1
+
+    private var revealed: Bool { revealedPage == page }
+    private func replayReveal() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            revealedPage = page
+        }
+    }
 
     // MARK: Tokens (centralized in NaiseTheme.swift)
     private var theme: NaiseTheme { NaiseTheme(isDark: scheme == .dark) }
@@ -763,6 +772,8 @@ struct ContentView: View {
         .id(page)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
+        .onAppear { replayReveal() }
+        .onChange(of: page) { replayReveal() }
         .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
         .background { appBackground.ignoresSafeArea() }
         .foregroundStyle(ink)
@@ -865,10 +876,11 @@ struct ContentView: View {
     private func navCircle(_ symbol: String, size: CGFloat = 17, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
+                .font(.system(size: size, weight: .medium))
                 .frame(width: 44, height: 44)
-                .background { glass(Circle()) }
-        }.buttonStyle(.plain)
+                .background { naiseRoundFill(theme) }
+        }
+        .buttonStyle(NaisePressStyle())
     }
 
     private func header(_ title: String) -> some View {
@@ -883,14 +895,34 @@ struct ContentView: View {
     }
 
     private var navigationBar: some View {
-        HStack(spacing: 0) {
+        let shape = Capsule()
+        return HStack(spacing: 0) {
             navItem("house.fill", "Home", 0)
-            navItem("sparkles", "Enhance", 1)
+            Spacer(minLength: 0)
+            Button { page = 1 } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(onMetal)
+                    .frame(width: 62, height: 62)
+                    .background {
+                        Circle().fill(metalGradient)
+                            .overlay { Circle().strokeBorder(theme.highlight, lineWidth: 1) }
+                            .shadow(color: Color.white.opacity(dark ? (page == 1 ? 0.40 : 0.22) : 0.0), radius: page == 1 ? 16 : 10)
+                            .shadow(color: theme.cardShadow, radius: 8, y: 6)
+                    }
+            }
+            .buttonStyle(NaisePressStyle())
+            .accessibilityLabel("Enhance")
+            Spacer(minLength: 0)
             navItem("square.stack.3d.up", "Library", 2)
         }
-        .padding(4)
-        .frame(height: 64)
-        .background { glass(Capsule()) }
+        .padding(.horizontal, 18)
+        .frame(height: 76)
+        .background {
+            shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
+                .overlay { shape.strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.6), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
+                .shadow(color: theme.cardShadow, radius: 14, y: 8)
+        }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
     }
@@ -898,14 +930,17 @@ struct ContentView: View {
     private func navItem(_ icon: String, _ label: String, _ destination: Int) -> some View {
         let on = page == destination
         return Button { page = destination } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 20))
-                Text(label).font(.system(size: 12, weight: on ? .semibold : .medium))
-            }
-            .foregroundStyle(on ? ink : secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { if on { glass(Capsule(), strong: true) } }
-        }.buttonStyle(.plain)
+            Image(systemName: icon)
+                .font(.system(size: 21, weight: .regular))
+                .foregroundStyle(on ? ink : secondary)
+                .frame(width: 52, height: 52)
+                .background {
+                    naiseRoundFill(theme)
+                        .overlay { if on { Circle().strokeBorder(ink.opacity(0.45), lineWidth: 1.2) } }
+                }
+        }
+        .buttonStyle(NaisePressStyle())
+        .accessibilityLabel(label)
     }
 
     private func mmss(_ seconds: Double) -> String {
@@ -997,65 +1032,102 @@ struct ContentView: View {
     }
 
     // MARK: Home
+    private func statQuad(_ values: [(String, String, String)]) -> some View {
+        HStack(spacing: 0) {
+            ForEach(values.indices, id: \.self) { i in
+                VStack(spacing: 5) {
+                    Image(systemName: values[i].0)
+                        .font(.system(size: 15, weight: .regular))
+                        .frame(width: 38, height: 38)
+                        .background { naiseRoundFill(theme) }
+                    Text(values[i].1)
+                        .font(.system(size: 15, weight: .bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .frame(height: 20)
+                    Text(values[i].2).font(.system(size: 11.5)).foregroundStyle(secondary)
+                }
+                .frame(maxWidth: .infinity)
+                if i < values.count - 1 { Rectangle().fill(secondary.opacity(0.2)).frame(width: 1, height: 58) }
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 4)
+    }
+
     private var homeScreen: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Color.clear.frame(width: 64, height: 52)
-                Spacer(minLength: 0)
+        VStack(spacing: 14) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Video Enhancement").font(.system(size: 21, weight: .bold)).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.8)
+                    Text("Make your videos look their best").font(.system(size: 12.5)).foregroundStyle(secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
                 Button { settings = true } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "crown.fill").font(.system(size: 18))
-                        Text("Pro").font(.system(size: 15, weight: .semibold))
+                        Image(systemName: "crown.fill").font(.system(size: 14))
+                        Text("PRO").font(.system(size: 12, weight: .bold)).tracking(1)
                     }
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
                     .background { glass(Capsule()) }
-                }.buttonStyle(.plain)
-                navCircle("gearshape", size: 19) { settings = true }
+                }.buttonStyle(NaisePressStyle())
+                navCircle("gearshape", size: 18) { settings = true }
             }
+            .naiseReveal(revealed, 0)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Video Enhancement").font(.system(size: 26, weight: .bold)).tracking(-0.6)
-                Text("Enhance clarity, reduce noise, and make your videos look their best.")
-                    .font(.system(size: 15))
-                    .foregroundStyle(secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 300, alignment: .leading)
+            NaiseNotchCard("Import", theme: theme) {
+                VStack(spacing: 12) {
+                    NaiseOrb(theme: theme)
+                        .padding(.vertical, 16)
+                    Text(inputURL == nil ? "Import a video" : "Video ready")
+                        .font(.system(size: 26, weight: .bold)).tracking(-0.8)
+                    Text(inputURL == nil
+                         ? "Reduce noise, boost clarity and export for your platform."
+                         : "Open Enhance to choose a platform and export, or replace the video.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 270)
+                    Button {
+                        showVideoPicker = true
+                    } label: {
+                        metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
+                    }
+                    .buttonStyle(NaisePressStyle())
+                    .naiseShine(Capsule(), active: !(processing || isSavingToPhotos))
+                    .disabled(processing || isSavingToPhotos)
+                    .padding(.top, 4)
+                    Text("MP4 · MOV · UP TO 4K")
+                        .font(.system(size: 11, weight: .medium)).tracking(1.2)
+                        .foregroundStyle(secondary)
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 20)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .naiseReveal(revealed, 1)
 
-            surface(radius: 20) {
+            NaiseNotchCard("Original Size", theme: theme, topPadding: 42) {
                 VStack(spacing: 0) {
-                    HStack {
-                        Image(systemName: "doc.zipper").foregroundStyle(secondary)
-                        Text("Original Size").font(.system(size: 13)).foregroundStyle(secondary)
-                        Spacer()
-                        Text(inputURL == nil ? "—" : clip.originalSizeLabel)
-                            .font(.system(size: 15, weight: .semibold))
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 13)
-                    statTriple([
+                    statQuad([
                         ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
-                        ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width) × \(clip.height)", "Resolution"),
-                        ("square.stack.3d.up", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate")
+                        ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width)×\(clip.height)", "Resolution"),
+                        ("film", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate"),
+                        ("doc", inputURL == nil ? "—" : clip.originalSizeLabel, "Size")
                     ])
-                    VStack(spacing: 0) {
-                        metadataRow("Codec", value: inputURL == nil ? "—" : clip.codec)
-                        metadataRow("Color / HDR", value: inputURL == nil ? "—" : clip.color)
+                    if inputURL != nil {
+                        VStack(spacing: 0) {
+                            metadataRow("Codec", value: clip.codec)
+                            metadataRow("Color / HDR", value: clip.color)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 12)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
                 }
             }
-            Button {
-                showVideoPicker = true
-            } label: {
-                metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
-            }
-            .buttonStyle(.plain)
-            .disabled(processing || isSavingToPhotos)
+            .naiseReveal(revealed, 2)
 
             if !importDiagnostic.isEmpty {
                 Text(importDiagnostic)
@@ -1063,7 +1135,8 @@ struct ContentView: View {
                     .foregroundStyle(secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }}
+            }
+        }
     }
 
     // MARK: Enhance
@@ -1104,105 +1177,162 @@ struct ContentView: View {
         .layoutPriority(1)
     }
 
-    private var aiEnhancementCard: some View {
-        surface(radius: 20) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles").font(.system(size: 18)).frame(width: 24)
-                    Text("Enhancement").font(.system(size: 16, weight: .semibold))
-                    Spacer(minLength: 0)
-                }
-                HStack {
-                    Text("Denoise").font(.system(size: 14, weight: .medium))
-                    Spacer()
-                    Toggle("", isOn: $denoiseEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
-                }
-                .disabled(processing)
-                HStack {
-                    Text("HDR").font(.system(size: 14, weight: .medium))
-                    Spacer()
-                    Toggle("", isOn: $hdrEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
-                }
-                .disabled(processing)
-                HStack {
-                    Text("Vivid").font(.system(size: 14, weight: .medium))
-                    Spacer()
-                    Toggle("", isOn: $vividEnabled).labelsHidden().toggleStyle(NaiseToggleStyle())
-                }
-                .disabled(processing)
-                if processing {
-                    ProgressView(value: Double(progress), total: 100).tint(accent)
-                    Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
+    private let platformNames = ["Instagram", "Threads", "TikTok", "Facebook", "YouTube", "WhatsApp"]
+
+    private func platformTile(_ name: String) -> some View {
+        let on = platform == name
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return NaisePlatformIcon(name: name)
+            .frame(width: 26, height: 26)
+            .foregroundStyle(on ? onMetal : ink)
+            .frame(maxWidth: .infinity)
+            .frame(height: 62)
+            .background {
+                if on {
+                    shape.fill(metalGradient).overlay { shape.strokeBorder(theme.highlight, lineWidth: 1) }
+                } else {
+                    shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
+                        .overlay { shape.strokeBorder(theme.cardStrokeBottom, lineWidth: 1) }
                 }
             }
-            .padding(10)
+            .shadow(color: on ? theme.cardShadow : .clear, radius: 8, y: 5)
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
+    }
+
+    private func qualityRow<Trailing: View>(_ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Spacer(minLength: 8)
+            trailing()
         }
+        .frame(height: 50)
+    }
+
+    private func enhanceTile(_ title: String, _ subtitle: String, _ symbol: String, _ isOn: Binding<Bool>) -> some View {
+        let on = isOn.wrappedValue
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return Button { isOn.wrappedValue.toggle() } label: {
+            VStack(spacing: 6) {
+                HStack {
+                    Text(on ? "ON" : "OFF").font(.system(size: 11, weight: .bold)).tracking(0.5)
+                    Spacer(minLength: 0)
+                    NaiseMiniToggle(isOn: on, theme: theme)
+                }
+                Image(systemName: symbol)
+                    .font(.system(size: 20))
+                    .frame(width: 40, height: 40)
+                    .background(on ? Color.black.opacity(0.12) : Color.white.opacity(dark ? 0.08 : 0.5), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(.top, 2)
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(subtitle).font(.system(size: 10.5)).opacity(0.7).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(on ? onMetal : ink)
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 128)
+            .background {
+                if on {
+                    shape.fill(metalGradient).overlay { shape.strokeBorder(theme.highlight, lineWidth: 1) }
+                } else {
+                    shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
+                        .overlay { shape.strokeBorder(theme.cardStrokeBottom, lineWidth: 1) }
+                }
+            }
+            .naiseShine(shape, active: on)
+            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: on)
+        }
+        .buttonStyle(NaisePressStyle())
+        .disabled(processing)
     }
 
     private var enhanceScreen: some View {
-        VStack(spacing: 5) {
-            header("Enhance")
-            playerFrame(height: 125, radius: 24)
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(accent)
-                Text("Enhancement Settings").font(.system(size: 16, weight: .semibold))
-                Spacer(minLength: 0)
-            }
-            VStack(spacing: 8) {
-                Menu {
-                    ForEach(["Instagram", "Threads", "TikTok", "Facebook", "YouTube", "WhatsApp"], id: \.self) { name in
-                        Button(name) { platform = name }
+        VStack(spacing: 14) {
+            header("Enhance").naiseReveal(revealed, 0)
+
+            NaiseNotchCard("Platform", theme: theme, topPadding: 46) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    ForEach(platformNames, id: \.self) { name in
+                        Button { platform = name } label: { platformTile(name) }
+                            .buttonStyle(NaisePressStyle())
+                            .accessibilityLabel(name)
                     }
-                } label: {
-                    settingsRow("square.stack.3d.up", title: "Platform", subtitle: "Optimize for your target platform") {
-                        HStack(spacing: 4) {
-                            Text(platform)
-                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
+            }
+            .naiseReveal(revealed, 1)
+
+            NaiseNotchCard("Quality", theme: theme, topPadding: 40) {
+                VStack(spacing: 0) {
+                    qualityRow("Resolution") {
+                        Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 12).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
+                    }
+                    Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
+                    qualityRow("Frame Rate") {
+                        segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 2)
+            }
+            .naiseReveal(revealed, 2)
+
+            NaiseNotchCard("Enhancement", theme: theme, topPadding: 46) {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
+                        enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
+                        enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
+                    }
+                    if processing {
+                        ProgressView(value: Double(progress), total: 100).tint(accent)
+                        Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+            }
+            .naiseReveal(revealed, 3)
+
+            Group {
+                if processing {
+                    VStack(spacing: 10) {
+                        exportProgressButton
+                        glassButton("Cancel Processing", symbol: "xmark.circle") {
+                            let job = lastJobID
+                            let upload = activeUploadID
+                            let base = lastJobBase.isEmpty ? serverURL : lastJobBase
+                            let token = serverToken
+                            stage = "Cancelling…"
+                            Task {
+                                // Notify the backend before cancelling the local task.
+                                // Otherwise the GPU worker can continue after the UI says cancelled.
+                                if !job.isEmpty {
+                                    await NaiseAPI.cancelJob(id: job, base: base, token: token)
+                                    activeTask?.cancel()
+                                } else if !upload.isEmpty {
+                                    await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
+                                    activeTask?.cancel()
+                                }
+                            }
                         }
-                        .font(.system(size: 15))
-                        .foregroundStyle(ink)
                     }
-                }.buttonStyle(.plain)
-                settingsRow("play.rectangle", title: "Resolution", subtitle: "Higher quality, larger size") {
-                    Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 9).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
-                }
-                settingsRow("film", title: "Frame Rate", subtitle: "Smoother motion") {
-segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
-                }
-            }
-            aiEnhancementCard
-            if processing {
-                exportProgressButton
-                glassButton("Cancel Processing", symbol: "xmark.circle") {
-                    let job = lastJobID
-                    let upload = activeUploadID
-                    let base = lastJobBase.isEmpty ? serverURL : lastJobBase
-                    let token = serverToken
-                    stage = "Cancelling…"
-                    Task {
-                        // Notify the backend before cancelling the local task.
-                        // Otherwise the GPU worker can continue after the UI says cancelled.
-                        if !job.isEmpty {
-                            await NaiseAPI.cancelJob(id: job, base: base, token: token)
-                            activeTask?.cancel()
-                        } else if !upload.isEmpty {
-                            await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
-                            activeTask?.cancel()
+                } else {
+                    metalButton("Enhance & Export", symbol: "sparkles") {
+                        if inputURL == nil {
+                            failure = "Import a video first (Home → Import Video)."
+                        } else if serverURL.isEmpty {
+                            failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
+                            settings = true
+                        } else {
+                            beginProcessing()
                         }
                     }
-                }
-            } else {
-                metalButton("Enhance & Export", symbol: "sparkles") {
-                    if inputURL == nil {
-                        failure = "Import a video first (Home → Import Video)."
-                    } else if serverURL.isEmpty {
-                        failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
-                        settings = true
-                    } else {
-                        beginProcessing()
-                    }
+                    .buttonStyle(NaisePressStyle())
+                    .naiseShine(Capsule(), active: true)
                 }
             }
+            .naiseReveal(revealed, 4)
         }
     }
 
@@ -2463,5 +2593,258 @@ struct NaiseCaptionEditor: View {
             }
         }
         .padding()
+    }
+}
+
+
+// MARK: - Premium UI kit (notched cards, raised round buttons, motion, platform icons)
+
+private func naiseHex(_ v: UInt32, _ o: Double = 1) -> Color {
+    Color(.sRGB, red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255, opacity: o)
+}
+
+extension NaiseTheme {
+    var cardTop: Color { isDark ? naiseHex(0x17171A) : Color.white.opacity(0.82) }
+    var cardBottom: Color { isDark ? naiseHex(0x0B0B0D) : Color.white.opacity(0.52) }
+    var notchFill: Color { isDark ? naiseHex(0x050506) : naiseHex(0xC9CDD4) }
+    var roundTop: Color { isDark ? naiseHex(0x2D2D33) : Color.white }
+    var roundBottom: Color { isDark ? naiseHex(0x0E0E10) : naiseHex(0xD3D6DC) }
+}
+
+/// Raised round button fill used by header / nav / stat chips.
+func naiseRoundFill(_ theme: NaiseTheme) -> some View {
+    Circle()
+        .fill(RadialGradient(colors: [theme.roundTop, theme.roundBottom], center: UnitPoint(x: 0.3, y: 0.25), startRadius: 2, endRadius: 46))
+        .overlay { Circle().strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.6), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
+        .shadow(color: theme.cardShadow, radius: 6, y: 4)
+}
+
+/// Layered dark card with a notched label hanging from the top edge.
+struct NaiseNotchCard<Content: View>: View {
+    let title: String
+    let theme: NaiseTheme
+    let topPadding: CGFloat
+    let content: Content
+
+    init(_ title: String, theme: NaiseTheme, topPadding: CGFloat = 46, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.theme = theme
+        self.topPadding = topPadding
+        self.content = content()
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        let tab = UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20, style: .continuous)
+        content
+            .padding(.top, topPadding)
+            .frame(maxWidth: .infinity)
+            .background {
+                shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
+                    .overlay { shape.strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.5), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
+                    .shadow(color: theme.cardShadow, radius: 14, y: 10)
+            }
+            .overlay(alignment: .top) {
+                Text(title.uppercased())
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(theme.ink.opacity(0.85))
+                    .padding(.horizontal, 26)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                    .background(theme.notchFill, in: tab)
+                    .overlay { tab.stroke(theme.cardStrokeBottom, lineWidth: 1) }
+            }
+    }
+}
+
+struct NaisePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Staggered fade / rise entrance. Respects Reduce Motion.
+struct NaiseReveal: ViewModifier {
+    let on: Bool
+    let order: Int
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    func body(content: Content) -> some View {
+        let shown = on || reduce
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 22)
+            .scaleEffect(shown ? 1 : 0.98)
+            .animation(reduce ? nil : .spring(response: 0.7, dampingFraction: 0.85).delay(Double(order) * 0.1), value: on)
+    }
+}
+
+/// Light sweep that crosses a button every few seconds.
+struct NaiseShine<S: Shape>: ViewModifier {
+    let shape: S
+    let active: Bool
+    @State private var run = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if active && !reduce {
+                    GeometryReader { g in
+                        LinearGradient(colors: [.clear, Color.white.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: g.size.width * 0.35)
+                            .offset(x: run ? g.size.width * 1.2 : -g.size.width * 0.45)
+                    }
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+                }
+            }
+            .task(id: active) {
+                guard active && !reduce else { return }
+                while !Task.isCancelled {
+                    var t = Transaction(); t.disablesAnimations = true
+                    withTransaction(t) { run = false }
+                    try? await Task.sleep(nanoseconds: 1_300_000_000)
+                    withAnimation(.easeInOut(duration: 1.0)) { run = true }
+                    try? await Task.sleep(nanoseconds: 3_200_000_000)
+                }
+            }
+    }
+}
+
+extension View {
+    func naiseReveal(_ on: Bool, _ order: Int) -> some View { modifier(NaiseReveal(on: on, order: order)) }
+    func naiseShine<S: Shape>(_ shape: S, active: Bool = true) -> some View { modifier(NaiseShine(shape: shape, active: active)) }
+}
+
+/// Silver orb with floating icon and expanding ripple rings.
+struct NaiseOrb: View {
+    let theme: NaiseTheme
+    @State private var go = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<2, id: \.self) { i in
+                Circle()
+                    .stroke(theme.ink.opacity(0.35), lineWidth: 1)
+                    .scaleEffect(go ? 1.75 : 1)
+                    .opacity(go ? 0 : 0.55)
+                    .animation(reduce ? nil : .easeOut(duration: 3.4).repeatForever(autoreverses: false).delay(Double(i) * 1.7), value: go)
+            }
+            Circle()
+                .fill(RadialGradient(colors: [theme.metalLight, theme.metalDeep], center: UnitPoint(x: 0.32, y: 0.25), startRadius: 4, endRadius: 100))
+                .overlay { Circle().strokeBorder(theme.highlight, lineWidth: 1.5) }
+                .shadow(color: theme.cardShadow, radius: 18, y: 12)
+            Image(systemName: "play.rectangle.on.rectangle")
+                .font(.system(size: 46, weight: .light))
+                .foregroundStyle(theme.onMetal)
+                .offset(y: go ? -6 : 0)
+                .animation(reduce ? nil : .easeInOut(duration: 1.8).repeatForever(autoreverses: true), value: go)
+        }
+        .frame(width: 124, height: 124)
+        .onAppear { go = true }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Compact switch drawn inside the Enhancement tiles.
+struct NaiseMiniToggle: View {
+    let isOn: Bool
+    let theme: NaiseTheme
+
+    var body: some View {
+        Capsule()
+            .fill(isOn ? theme.onMetal.opacity(0.9) : theme.inactiveFill)
+            .frame(width: 36, height: 20)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(isOn ? theme.metalLight : theme.secondary)
+                    .frame(width: 16, height: 16)
+                    .padding(2)
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isOn)
+    }
+}
+
+/// Simple line logos for the export platforms (drawn, no image assets needed).
+struct NaisePlatformIcon: View {
+    let name: String
+
+    var body: some View {
+        Canvas { ctx, size in
+            let s = size.width / 24
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: y * s) }
+            let style = StrokeStyle(lineWidth: 1.8 * s, lineCap: .round, lineJoin: .round)
+            var p = Path()
+            switch name {
+            case "Instagram":
+                p.addRoundedRect(in: CGRect(x: 3 * s, y: 3 * s, width: 18 * s, height: 18 * s), cornerSize: CGSize(width: 5.5 * s, height: 5.5 * s))
+                p.addEllipse(in: CGRect(x: 7.8 * s, y: 7.8 * s, width: 8.4 * s, height: 8.4 * s))
+                ctx.stroke(p, with: .foreground, style: style)
+                ctx.fill(Path(ellipseIn: CGRect(x: 16.5 * s, y: 5.9 * s, width: 1.6 * s, height: 1.6 * s)), with: .foreground)
+            case "Threads":
+                p.move(to: pt(16.5, 8.2))
+                p.addCurve(to: pt(9.6, 6.3), control1: pt(15.6, 5.6), control2: pt(12.2, 4.6))
+                p.addCurve(to: pt(7.8, 15), control1: pt(7, 8), control2: pt(6.3, 12))
+                p.addCurve(to: pt(16, 15.7), control1: pt(9.4, 18.2), control2: pt(14, 18.6))
+                p.addCurve(to: pt(13.7, 10.7), control1: pt(17.4, 13.7), control2: pt(16.6, 10.9))
+                p.addCurve(to: pt(11.9, 13.9), control1: pt(11.2, 10.5), control2: pt(10.1, 13.1))
+                ctx.stroke(p, with: .foreground, style: style)
+            case "TikTok":
+                p.move(to: pt(14, 3))
+                p.addLine(to: pt(14, 14.5))
+                p.move(to: pt(14, 3))
+                p.addCurve(to: pt(18.5, 7.2), control1: pt(14.3, 5.3), control2: pt(15.9, 7))
+                ctx.stroke(p, with: .foreground, style: style)
+                let ring = Path(ellipseIn: CGRect(x: 7 * s, y: 11 * s, width: 7 * s, height: 7 * s)).trimmedPath(from: 0, to: 0.75)
+                ctx.stroke(ring, with: .foreground, style: style)
+            case "Facebook":
+                p.move(to: pt(14, 21))
+                p.addLine(to: pt(14, 13))
+                p.addLine(to: pt(16.7, 13))
+                p.addLine(to: pt(17.2, 10))
+                p.addLine(to: pt(14, 10))
+                p.addLine(to: pt(14, 8.2))
+                p.addCurve(to: pt(15.6, 6.7), control1: pt(14, 7.3), control2: pt(14.3, 6.7))
+                p.addLine(to: pt(17.3, 6.7))
+                p.addLine(to: pt(17.3, 4.1))
+                p.addCurve(to: pt(15, 4), control1: pt(17, 4), control2: pt(16, 4))
+                p.addCurve(to: pt(11, 8), control1: pt(12.6, 4), control2: pt(11, 5.4))
+                p.addLine(to: pt(11, 10))
+                p.addLine(to: pt(8.5, 10))
+                p.addLine(to: pt(8.5, 13))
+                p.addLine(to: pt(11, 13))
+                p.addLine(to: pt(11, 21))
+                p.closeSubpath()
+                ctx.stroke(p, with: .foreground, style: style)
+            case "YouTube":
+                p.addRoundedRect(in: CGRect(x: 2.5 * s, y: 6 * s, width: 19 * s, height: 12 * s), cornerSize: CGSize(width: 4 * s, height: 4 * s))
+                p.move(to: pt(10.5, 9.5))
+                p.addLine(to: pt(10.5, 14.5))
+                p.addLine(to: pt(15, 12))
+                p.closeSubpath()
+                ctx.stroke(p, with: .foreground, style: style)
+            default: // WhatsApp
+                p.addEllipse(in: CGRect(x: 3.5 * s, y: 3.5 * s, width: 17 * s, height: 17 * s))
+                p.move(to: pt(4.8, 16.3))
+                p.addLine(to: pt(3.5, 20.5))
+                p.addLine(to: pt(8, 19.5))
+                p.move(to: pt(9, 9))
+                p.addCurve(to: pt(15, 15), control1: pt(9, 12), control2: pt(12, 15))
+                p.addLine(to: pt(16, 13.5))
+                p.addLine(to: pt(14, 12.5))
+                p.addLine(to: pt(13, 13.2))
+                p.addCurve(to: pt(10.8, 11), control1: pt(12, 12.7), control2: pt(11.2, 11.9))
+                p.addLine(to: pt(11.5, 10))
+                p.addLine(to: pt(10.5, 8))
+                p.closeSubpath()
+                ctx.stroke(p, with: .foreground, style: style)
+            }
+        }
+        .accessibilityLabel(name)
     }
 }
