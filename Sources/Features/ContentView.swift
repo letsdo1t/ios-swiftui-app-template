@@ -734,6 +734,8 @@ struct ContentView: View {
     @State private var badgePop = false
     @State private var sparklePulse = false
     @State private var revealedPage = -1
+    @State private var previewPortrait = true
+    @State private var showFullscreen = false
 
     private var revealed: Bool { revealedPage == page }
     private func replayReveal() {
@@ -757,21 +759,24 @@ struct ContentView: View {
     private var metalGradient: LinearGradient { theme.metalGradient }
 
     var body: some View {
-        ScrollView {
-            Group {
-                switch page {
-                case 1: enhanceScreen
-                case 2: resultScreen
-                default: homeScreen
+        GeometryReader { geo in
+            ScrollView {
+                Group {
+                    switch page {
+                    case 1: enhanceScreen
+                    case 2: resultScreen
+                    default: homeScreen
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
+                .frame(minHeight: geo.size.height, alignment: .top)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+            .id(page)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .id(page)
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
         .onAppear { replayReveal() }
         .onChange(of: page) { replayReveal() }
         .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
@@ -789,6 +794,11 @@ struct ContentView: View {
         .sheet(isPresented: $showLocalEditor) {
             if let source = outputs.selected?.url {
                 NaiseLocalEditorView(sourceURL: source)
+            }
+        }
+        .fullScreenCover(isPresented: $showFullscreen) {
+            if let player {
+                NaiseFullscreenPlayer(player: player, startLandscape: !previewPortrait)
             }
         }
         .sheet(isPresented: $showResultPlayer) {
@@ -1052,12 +1062,12 @@ struct ContentView: View {
                 if i < values.count - 1 { Rectangle().fill(secondary.opacity(0.2)).frame(width: 1, height: 58) }
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .padding(.horizontal, 4)
     }
 
     private var homeScreen: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Video Enhancement").font(.system(size: 21, weight: .bold)).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.8)
@@ -1078,11 +1088,11 @@ struct ContentView: View {
             .naiseReveal(revealed, 0)
 
             NaiseNotchCard("Import", theme: theme) {
-                VStack(spacing: 12) {
-                    NaiseOrb(theme: theme)
-                        .padding(.vertical, 16)
+                VStack(spacing: 10) {
+                    NaiseOrb(theme: theme, size: inputURL == nil ? 112 : 88)
+                        .padding(.vertical, 8)
                     Text(inputURL == nil ? "Import a video" : "Video ready")
-                        .font(.system(size: 26, weight: .bold)).tracking(-0.8)
+                        .font(.system(size: 24, weight: .bold)).tracking(-0.7)
                     Text(inputURL == nil
                          ? "Reduce noise, boost clarity and export for your platform."
                          : "Open Enhance to choose a platform and export, or replace the video.")
@@ -1100,12 +1110,14 @@ struct ContentView: View {
                     .naiseShine(Capsule(), active: !(processing || isSavingToPhotos))
                     .disabled(processing || isSavingToPhotos)
                     .padding(.top, 4)
-                    Text("MP4 · MOV · UP TO 4K")
-                        .font(.system(size: 11, weight: .medium)).tracking(1.2)
-                        .foregroundStyle(secondary)
+                    if inputURL == nil {
+                        Text("MP4 · MOV · UP TO 4K")
+                            .font(.system(size: 11, weight: .medium)).tracking(1.2)
+                            .foregroundStyle(secondary)
+                    }
                 }
                 .padding(.horizontal, 22)
-                .padding(.bottom, 20)
+                .padding(.bottom, 16)
             }
             .naiseReveal(revealed, 1)
 
@@ -1118,12 +1130,20 @@ struct ContentView: View {
                         ("doc", inputURL == nil ? "—" : clip.originalSizeLabel, "Size")
                     ])
                     if inputURL != nil {
-                        VStack(spacing: 0) {
-                            metadataRow("Codec", value: clip.codec)
-                            metadataRow("Color / HDR", value: clip.color)
+                        HStack(alignment: .top, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Codec").font(.system(size: 11.5)).foregroundStyle(secondary)
+                                Text(clip.codec).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                            }
+                            Spacer(minLength: 8)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Color / HDR").font(.system(size: 11.5)).foregroundStyle(secondary)
+                                Text(clip.color).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                            }
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .overlay(alignment: .top) { Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5).padding(.horizontal, 18) }
                     }
                 }
             }
@@ -1186,7 +1206,7 @@ struct ContentView: View {
             .frame(width: 26, height: 26)
             .foregroundStyle(on ? onMetal : ink)
             .frame(maxWidth: .infinity)
-            .frame(height: 62)
+            .frame(height: 48)
             .background {
                 if on {
                     shape.fill(metalGradient).overlay { shape.strokeBorder(theme.highlight, lineWidth: 1) }
@@ -1205,14 +1225,14 @@ struct ContentView: View {
             Spacer(minLength: 8)
             trailing()
         }
-        .frame(height: 50)
+        .frame(height: 44)
     }
 
     private func enhanceTile(_ title: String, _ subtitle: String, _ symbol: String, _ isOn: Binding<Bool>) -> some View {
         let on = isOn.wrappedValue
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return Button { isOn.wrappedValue.toggle() } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 HStack {
                     Text(on ? "ON" : "OFF").font(.system(size: 11, weight: .bold)).tracking(0.5)
                     Spacer(minLength: 0)
@@ -1220,16 +1240,16 @@ struct ContentView: View {
                 }
                 Image(systemName: symbol)
                     .font(.system(size: 20))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(on ? Color.black.opacity(0.12) : Color.white.opacity(dark ? 0.08 : 0.5), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .padding(.top, 2)
                 Text(title).font(.system(size: 13, weight: .semibold))
                 Text(subtitle).font(.system(size: 10.5)).opacity(0.7).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? onMetal : ink)
-            .padding(10)
+            .padding(8)
             .frame(maxWidth: .infinity)
-            .frame(height: 128)
+            .frame(height: 104)
             .background {
                 if on {
                     shape.fill(metalGradient).overlay { shape.strokeBorder(theme.highlight, lineWidth: 1) }
@@ -1246,11 +1266,11 @@ struct ContentView: View {
     }
 
     private var enhanceScreen: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             header("Enhance").naiseReveal(revealed, 0)
 
-            NaiseNotchCard("Platform", theme: theme, topPadding: 46) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+            NaiseNotchCard("Platform", theme: theme, topPadding: 42) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     ForEach(platformNames, id: \.self) { name in
                         Button { platform = name } label: { platformTile(name) }
                             .buttonStyle(NaisePressStyle())
@@ -1258,11 +1278,11 @@ struct ContentView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 14)
+                .padding(.bottom, 12)
             }
             .naiseReveal(revealed, 1)
 
-            NaiseNotchCard("Quality", theme: theme, topPadding: 40) {
+            NaiseNotchCard("Quality", theme: theme, topPadding: 38) {
                 VStack(spacing: 0) {
                     qualityRow("Resolution") {
                         Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 12).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
@@ -1277,20 +1297,16 @@ struct ContentView: View {
             }
             .naiseReveal(revealed, 2)
 
-            NaiseNotchCard("Enhancement", theme: theme, topPadding: 46) {
+            NaiseNotchCard("Enhancement", theme: theme, topPadding: 42) {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
                         enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
                         enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
                         enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
                     }
-                    if processing {
-                        ProgressView(value: Double(progress), total: 100).tint(accent)
-                        Text("\(stage) · \(progress)%").font(.system(size: 13)).foregroundStyle(secondary)
-                    }
                 }
                 .padding(.horizontal, 12)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
             }
             .naiseReveal(revealed, 3)
 
@@ -1528,51 +1544,157 @@ struct ContentView: View {
         }
     }
 
+    private func detectPortrait(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform) else { return true }
+        let r = size.applying(transform)
+        return abs(r.height) >= abs(r.width)
+    }
+
+    private func openFullscreen(_ file: NaiseLocalOutput) {
+        guard validateResultAction(file) else { return }
+        if player == nil { player = AVPlayer(url: file.url) }
+        showFullscreen = true
+    }
+
+    private func resultPreview(_ file: NaiseLocalOutput?) -> some View {
+        GeometryReader { g in
+            let ratio: CGFloat = previewPortrait ? 9.0 / 16.0 : 16.0 / 9.0
+            let w = min(g.size.width - 24, (g.size.height - 24) * ratio)
+            let h = w / ratio
+            ZStack {
+                if let file, let player {
+                    VideoPlayer(player: player)
+                        .frame(width: w, height: h)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .id(file.url)
+                    HStack(spacing: 2) {
+                        ForEach([true, false], id: \.self) { portrait in
+                            Button { previewPortrait = portrait } label: {
+                                Text(portrait ? "9:16" : "16:9")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(previewPortrait == portrait ? Color.black : Color.white)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 28)
+                                    .background(previewPortrait == portrait ? Color.white : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(12)
+                    Button { openFullscreen(file) } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(NaisePressStyle())
+                    .accessibilityLabel("Full screen")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(12)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "play.rectangle.on.rectangle")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(secondary)
+                        Text("No result yet").font(.system(size: 15, weight: .semibold))
+                        Text("Process a clip in Enhance to preview it here.")
+                            .font(.system(size: 13)).foregroundStyle(secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                }
+            }
+            .frame(width: g.size.width, height: g.size.height)
+            .background {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(Color.black.opacity(dark ? 0.55 : 0.85))
+                    .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(theme.cardStrokeBottom, lineWidth: 1) }
+            }
+        }
+        .frame(minHeight: 220, maxHeight: .infinity)
+    }
+
     private var resultScreen: some View {
         let file = outputs.selected
         let saved = file.map { outputs.saved.contains($0.url) } ?? false
 
         return VStack(spacing: 10) {
-            header("Result")
+            header("Result").naiseReveal(revealed, 0)
 
-            if let file {
-                VideoPlayer(player: player)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 430)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            resultPreview(file).naiseReveal(revealed, 1)
 
-                Button { showLocalEditor = true } label: {
-                    Label("EDIT VIDEO", systemImage: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .tracking(1.2)
-                        .foregroundStyle(secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+            surface(radius: 20) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
+                            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        ForEach(NaiseVariant.allCases, id: \.self) { variant in
+                            Button { outputs.select(variant) } label: {
+                                if variant == file?.variant { Label(variant.rawValue, systemImage: "checkmark") } else { Text(variant.rawValue) }
+                            }.disabled(outputs.files[variant] == nil)
+                        }
+                    } label: {
+                        Image(systemName: "rectangle.stack")
+                            .font(.system(size: 16))
+                            .frame(width: 40, height: 40)
+                            .background { naiseRoundFill(theme) }
+                    }
+                    .accessibilityLabel("Choose output")
+                    .disabled(file == nil || isSavingToPhotos)
+                    Button { showLocalEditor = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 16))
+                            .frame(width: 40, height: 40)
+                            .background { naiseRoundFill(theme) }
+                    }
+                    .buttonStyle(NaisePressStyle())
+                    .accessibilityLabel("Edit video")
+                    .disabled(file == nil || isSavingToPhotos)
                 }
-                .disabled(isSavingToPhotos)
-
-                glassButton(
-                    isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
-                    symbol: "square.and.arrow.down"
-                ) {
-                    outputs.select(file.variant)
-                    Task { await saveToPhotos(file.url) }
-                }
-                .disabled(saved || isSavingToPhotos)
-
-                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
-                    guard validateResultAction(file) else { return }
-                    shareItem = NaiseShareItem(url: file.url)
-                }
-                .disabled(isSavingToPhotos)
-            } else {
-                playerFrame(height: 430, radius: 24)
-
-                glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
-                    .disabled(true)
-                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
-                    .disabled(true)
+                .padding(.horizontal, 12)
+                .frame(height: 58)
             }
+            .naiseReveal(revealed, 2)
+
+            Group {
+                if let file {
+                    glassButton(
+                        isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
+                        symbol: "square.and.arrow.down"
+                    ) {
+                        outputs.select(file.variant)
+                        Task { await saveToPhotos(file.url) }
+                    }
+                    .disabled(saved || isSavingToPhotos)
+
+                    metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
+                        guard validateResultAction(file) else { return }
+                        shareItem = NaiseShareItem(url: file.url)
+                    }
+                    .disabled(isSavingToPhotos)
+                } else {
+                    glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
+                        .disabled(true)
+                    metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
+                        .disabled(true)
+                }
+            }
+            .naiseReveal(revealed, 3)
         }
         .onAppear {
             if let file {
@@ -1581,6 +1703,12 @@ struct ContentView: View {
         }
         .onDisappear {
             player?.pause()
+        }
+        .onChange(of: file?.url) {
+            if let url = outputs.selected?.url { player = AVPlayer(url: url) }
+        }
+        .task(id: file?.url) {
+            if let url = file?.url { previewPortrait = await detectPortrait(url) }
         }
     }
     private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
@@ -2723,6 +2851,7 @@ extension View {
 /// Silver orb with floating icon and expanding ripple rings.
 struct NaiseOrb: View {
     let theme: NaiseTheme
+    var size: CGFloat = 124
     @State private var go = false
     @Environment(\.accessibilityReduceMotion) private var reduce
 
@@ -2740,12 +2869,12 @@ struct NaiseOrb: View {
                 .overlay { Circle().strokeBorder(theme.highlight, lineWidth: 1.5) }
                 .shadow(color: theme.cardShadow, radius: 18, y: 12)
             Image(systemName: "play.rectangle.on.rectangle")
-                .font(.system(size: 46, weight: .light))
+                .font(.system(size: size * 0.37, weight: .light))
                 .foregroundStyle(theme.onMetal)
-                .offset(y: go ? -6 : 0)
+                .offset(y: go ? -size * 0.048 : 0)
                 .animation(reduce ? nil : .easeInOut(duration: 1.8).repeatForever(autoreverses: true), value: go)
         }
-        .frame(width: 124, height: 124)
+        .frame(width: size, height: size)
         .onAppear { go = true }
         .accessibilityHidden(true)
     }
@@ -2846,5 +2975,200 @@ struct NaisePlatformIcon: View {
             }
         }
         .accessibilityLabel(name)
+    }
+}
+
+
+// MARK: - Fullscreen result preview (9:16 portrait / 16:9 landscape)
+
+enum NaiseOrientation {
+    /// Locks the whole app to portrait, or to landscape while the fullscreen preview is open.
+    @MainActor static func lock(landscape: Bool) {
+        NaiseAppDelegate.orientationMask = landscape ? .landscape : .portrait
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
+    }
+}
+
+final class NaisePlayerUIView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+struct NaisePlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> NaisePlayerUIView {
+        let view = NaisePlayerUIView()
+        view.backgroundColor = .black
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ view: NaisePlayerUIView, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
+}
+
+struct NaiseFullscreenPlayer: View {
+    let player: AVPlayer
+    let startLandscape: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var landscape = false
+    @State private var playing = true
+    @State private var showControls = true
+    @State private var position: Double = 0
+    @State private var duration: Double = 0
+    @State private var scrubbing = false
+    @State private var observer: Any?
+    @State private var hideTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            NaisePlayerSurface(player: player).ignoresSafeArea()
+            if showControls { controls.transition(.opacity) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { toggleControls() }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .preferredColorScheme(.dark)
+        .onAppear { start() }
+        .onDisappear { stop() }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { close() } label: {
+                    Image(systemName: "xmark").font(.system(size: 16, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Close")
+                Spacer()
+                Text("Enhanced").font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .background(.ultraThinMaterial, in: Capsule())
+                Spacer()
+                HStack(spacing: 2) {
+                    ForEach([false, true], id: \.self) { isLandscape in
+                        Button { setLandscape(isLandscape) } label: {
+                            Text(isLandscape ? "16:9" : "9:16")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(landscape == isLandscape ? Color.black : Color.white)
+                                .padding(.horizontal, 12).frame(height: 30)
+                                .background(landscape == isLandscape ? Color.white : Color.clear, in: Capsule())
+                        }
+                    }
+                }
+                .padding(3)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Text(timeString(position)).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    Slider(
+                        value: Binding(get: { position }, set: { position = $0 }),
+                        in: 0...max(duration, 0.1),
+                        onEditingChanged: { editing in
+                            scrubbing = editing
+                            if !editing { seek(to: position) }
+                        }
+                    )
+                    .tint(.white)
+                    Text(timeString(duration)).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                }
+                Button { togglePlay() } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 24, weight: .bold))
+                        .frame(width: 64, height: 64)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel(playing ? "Pause" : "Play")
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom).frame(height: 120)
+                Spacer(minLength: 0)
+                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 180)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let s = Int(seconds.rounded())
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private func start() {
+        landscape = startLandscape
+        NaiseOrientation.lock(landscape: landscape)
+        if let d = player.currentItem?.duration.seconds, d.isFinite { duration = d }
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
+            if !scrubbing { position = time.seconds }
+            if let d = player.currentItem?.duration.seconds, d.isFinite { duration = d }
+            playing = player.timeControlStatus != .paused
+        }
+        player.seek(to: .zero)
+        player.play()
+        playing = true
+        scheduleHide()
+    }
+
+    private func stop() {
+        if let observer { player.removeTimeObserver(observer) }
+        observer = nil
+        hideTask?.cancel()
+        player.pause()
+        NaiseOrientation.lock(landscape: false)
+    }
+
+    private func close() {
+        NaiseOrientation.lock(landscape: false)
+        dismiss()
+    }
+
+    private func setLandscape(_ value: Bool) {
+        landscape = value
+        NaiseOrientation.lock(landscape: value)
+        scheduleHide()
+    }
+
+    private func togglePlay() {
+        if playing { player.pause() } else { player.play() }
+        playing.toggle()
+        scheduleHide()
+    }
+
+    private func seek(to seconds: Double) {
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        scheduleHide()
+    }
+
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+        if showControls { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if !Task.isCancelled && playing && !scrubbing {
+                withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+            }
+        }
     }
 }

@@ -44,7 +44,7 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
 
   NaisePlusTests:
     type: bundle.unit-test

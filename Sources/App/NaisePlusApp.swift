@@ -1,9 +1,21 @@
 import SwiftUI
+import UIKit
+
+/// Keeps the app portrait-only, except while the fullscreen result preview
+/// asks for landscape (16:9). See NaiseOrientation in ContentView.swift.
+final class NaiseAppDelegate: NSObject, UIApplicationDelegate {
+  @MainActor static var orientationMask: UIInterfaceOrientationMask = .portrait
+
+  func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+    MainActor.assumeIsolated { NaiseAppDelegate.orientationMask }
+  }
+}
 
 /// App entry point. Rename this struct to match your app if you like — the
 /// `@main` attribute is what matters, not the name.
 @main
 struct NaisePlusApp: App {
+  @UIApplicationDelegateAdaptor(NaiseAppDelegate.self) private var appDelegate
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
   var body: some Scene {
