@@ -203,13 +203,40 @@ struct NaiseResultFiles {
     private(set) var files: [NaiseVariant: NaiseLocalOutput] = [:]
     private(set) var errors: [NaiseVariant: String] = [:]
     var saved: Set<URL> = []
+    private(set) var editedFiles: [NaiseVariant: NaiseLocalOutput] = [:]
+    private(set) var editedSelection: Set<NaiseVariant> = []
 
     init(jobID: String = "", preferred: NaiseVariant = .master) {
         self.jobID = jobID
         self.preferred = preferred
     }
 
-    var selected: NaiseLocalOutput? { files[preferred] ?? files[.master] ?? files[.whatsapp] }
+    var selected: NaiseLocalOutput? {
+        guard let original = files[preferred] ?? files[.master] ?? files[.whatsapp] else { return nil }
+        if editedSelection.contains(original.variant), let edited = editedFiles[original.variant] { return edited }
+        return original
+    }
+
+    func isEdited(_ file: NaiseLocalOutput) -> Bool { editedFiles[file.variant]?.url == file.url }
+
+    mutating func selectOriginal(_ variant: NaiseVariant) {
+        select(variant)
+        editedSelection.remove(variant)
+    }
+
+    mutating func selectEdited(_ variant: NaiseVariant) {
+        guard editedFiles[variant] != nil else { return }
+        select(variant)
+        editedSelection.insert(variant)
+    }
+
+    mutating func acceptEdited(_ file: NaiseLocalOutput, replacing source: NaiseLocalOutput) -> Bool {
+        guard file.jobID == jobID, source.jobID == jobID,
+              file.variant == source.variant, selected?.url == source.url else { return false }
+        editedFiles[file.variant] = file
+        selectEdited(file.variant)
+        return true
+    }
 
     mutating func select(_ variant: NaiseVariant) {
         if files[variant] != nil { preferred = variant }
@@ -748,7 +775,7 @@ struct ContentView: View {
     @State private var activeTask: Task<Void, Never>?
     @State private var showInfo = false
     @State private var showResultPlayer = false
-    @State private var showLocalEditor = false
+    @State private var editorRequest: NaiseEditorRequest?
     @State private var split: CGFloat = 0.5
     @State private var chartDrawn: CGFloat = 0
     @State private var badgePop = false
@@ -791,7 +818,7 @@ struct ContentView: View {
                 Group {
                     switch page {
                     case 1: enhanceScreen(wide: geo.size.width > geo.size.height)
-                    case 2: resultScreen(wide: geo.size.width > geo.size.height)
+                    case 2: resultScreen(wide: geo.size.width > geo.size.height, availableHeight: geo.size.height)
                     default: homeScreen
                     }
                 }
@@ -814,7 +841,9 @@ struct ContentView: View {
             guard phase == .active, !showFullscreen else { return }
             NaiseOrientation.lock(landscape: pageLandscape)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if page != 2 { navigationBar }
+        }
         .background { appBackground.ignoresSafeArea() }
         .foregroundStyle(ink)
         .tint(accent)
@@ -826,9 +855,13 @@ struct ContentView: View {
         }
         .sheet(isPresented: $settings) { serverSettings }
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
-        .sheet(isPresented: $showLocalEditor) {
-            if let source = outputs.selected?.url {
-                NaiseLocalEditorView(sourceURL: source)
+        .fullScreenCover(item: $editorRequest, onDismiss: {
+            NaiseOrientation.lock(landscape: pageLandscape)
+        }) { request in
+            NaiseLocalEditorView(request: request) { edited in
+                // The original server download remains available; all Result actions
+                // switch to the exact inspected edited file only after a successful export.
+                outputs.acceptEdited(edited, replacing: request.source)
             }
         }
         .fullScreenCover(isPresented: $showFullscreen, onDismiss: {
@@ -1623,7 +1656,7 @@ struct ContentView: View {
     private func resultPreview(_ file: NaiseLocalOutput?) -> some View {
         GeometryReader { g in
             let ratio: CGFloat = previewPortrait ? 9.0 / 16.0 : 16.0 / 9.0
-            let w = min(g.size.width - 24, (g.size.height - 24) * ratio)
+            let w = max(1, min(g.size.width - 8, (g.size.height - 8) * ratio))
             let h = w / ratio
             ZStack {
                 if let file, let player {
@@ -1682,7 +1715,7 @@ struct ContentView: View {
         .frame(minHeight: 220, maxHeight: .infinity)
     }
 
-    private func resultScreen(wide: Bool) -> some View {
+    private func resultScreen(wide: Bool, availableHeight: CGFloat) -> some View {
         let file = outputs.selected
         let saved = file.map { outputs.saved.contains($0.url) } ?? false
 
@@ -1691,23 +1724,28 @@ struct ContentView: View {
             if wide {
                 HStack(alignment: .top, spacing: 10) {
                     resultPreview(file)
-                        .frame(height: 244)
+                        .frame(height: max(220, availableHeight - 80))
                         .naiseReveal(revealed, 1)
                     VStack(spacing: 10) {
+                        resultEditorTools(file)
                         resultDetails(file)
                         resultActions(file, saved: saved)
+                        resultNavigation
                     }
                     .frame(maxWidth: .infinity)
                 }
             } else {
-                resultPreview(file).naiseReveal(revealed, 1)
+                resultPreview(file)
+                    .frame(height: max(220, availableHeight - 280))
+                    .naiseReveal(revealed, 1)
+                resultEditorTools(file)
                 resultDetails(file)
                 resultActions(file, saved: saved)
+                resultNavigation
             }
         }
         .onChange(of: file?.url, initial: true) { _, _ in
-            // Preview and player always follow the selected actual local file.
-            // Never change the exported file or save orientation here.
+            player?.pause()
             if let file {
                 previewPortrait = file.height >= file.width
                 player = AVPlayer(url: file.url)
@@ -1715,79 +1753,116 @@ struct ContentView: View {
                 player = nil
             }
         }
-        .onDisappear {
-            player?.pause()
+        .onDisappear { player?.pause() }
+    }
+
+    private func resultEditorTools(_ file: NaiseLocalOutput?) -> some View {
+        surface(radius: 17) {
+            HStack(spacing: 0) {
+                ForEach(NaiseEditorTool.allCases) { tool in
+                    if tool != .text { Divider().frame(height: 30) }
+                    Button {
+                        guard let file, validateResultAction(file), !isSavingToPhotos else { return }
+                        player?.pause()
+                        let limit: Int64? = platform == "WhatsApp" || file.variant == .whatsapp ? 32_000_000 : nil
+                        editorRequest = NaiseEditorRequest(source: file, tool: tool, maxBytes: limit)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: tool.symbol).font(.system(size: 21, weight: .medium))
+                            Text(tool.rawValue).font(.system(size: 11, weight: .medium))
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 54)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(file == nil || isSavingToPhotos)
+                }
+            }.padding(.horizontal, 6)
         }
     }
 
     private func resultDetails(_ file: NaiseLocalOutput?) -> some View {
-        surface(radius: 20) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
-                        .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(secondary)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(file.map { outputs.isEdited($0) ? "\($0.variant.rawValue) · Edited" : $0.variant.rawValue } ?? "No result")
+                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
+                    .font(.system(size: 11.5)).foregroundStyle(secondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                if let file {
+                    Text(file.color).font(.system(size: 10.5)).foregroundStyle(secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                 }
-                Spacer(minLength: 0)
-                Menu {
-                    ForEach(NaiseVariant.allCases, id: \.self) { variant in
-                        Button { outputs.select(variant) } label: {
-                            if variant == file?.variant { Label(variant.rawValue, systemImage: "checkmark") } else { Text(variant.rawValue) }
-                        }.disabled(outputs.files[variant] == nil)
-                    }
-                } label: {
-                    Image(systemName: "rectangle.stack")
-                        .font(.system(size: 16))
-                        .frame(width: 40, height: 40)
-                        .background { naiseRoundFill(theme) }
-                }
-                .accessibilityLabel("Choose output")
-                .disabled(file == nil || isSavingToPhotos)
-                Button { showLocalEditor = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 16))
-                        .frame(width: 40, height: 40)
-                        .background { naiseRoundFill(theme) }
-                }
-                .buttonStyle(NaisePressStyle())
-                .accessibilityLabel("Edit video")
-                .disabled(file == nil || isSavingToPhotos)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 58)
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(NaiseVariant.allCases, id: \.self) { variant in
+                    if let original = outputs.files[variant] {
+                        Button { outputs.selectOriginal(variant) } label: {
+                            if file?.url == original.url { Label(variant.rawValue, systemImage: "checkmark") }
+                            else { Text(variant.rawValue) }
+                        }
+                    }
+                    if let edited = outputs.editedFiles[variant] {
+                        Button { outputs.selectEdited(variant) } label: {
+                            if file?.url == edited.url { Label(variant.rawValue + " · Edited", systemImage: "checkmark") }
+                            else { Text(variant.rawValue + " · Edited") }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "rectangle.stack")
+                    .font(.system(size: 18)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Choose original or edited output")
+            .disabled(file == nil || isSavingToPhotos)
         }
+        .padding(.horizontal, 5)
         .naiseReveal(revealed, 2)
     }
 
     private func resultActions(_ file: NaiseLocalOutput?, saved: Bool) -> some View {
-        Group {
-            if let file {
-                glassButton(
-                    isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
-                    symbol: "square.and.arrow.down"
-                ) {
-                    outputs.select(file.variant)
-                    Task { await saveToPhotos(file.url) }
-                }
-                .disabled(saved || isSavingToPhotos)
-
-                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
-                    guard validateResultAction(file) else { return }
-                    shareItem = NaiseShareItem(url: file.url)
-                }
-                .disabled(isSavingToPhotos)
-            } else {
-                glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
-                    .disabled(true)
-                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
-                    .disabled(true)
+        HStack(spacing: 10) {
+            metalButton(
+                isSavingToPhotos ? "Saving…" : saved ? "Saved to Photos" : "Save to Photos",
+                symbol: "square.and.arrow.down"
+            ) {
+                guard let file, validateResultAction(file) else { return }
+                Task { await saveToPhotos(file.url) }
             }
+            .disabled(file == nil || saved || isSavingToPhotos)
+            .opacity(saved ? 0.55 : 1)
+
+            Button {
+                guard let file, validateResultAction(file) else { return }
+                shareItem = NaiseShareItem(url: file.url)
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 56, height: 50)
+                    .background { glass(RoundedRectangle(cornerRadius: 17)) }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share video")
+            .disabled(file == nil || isSavingToPhotos)
         }
         .naiseReveal(revealed, 3)
+    }
+
+    private var resultNavigation: some View {
+        HStack(spacing: 20) {
+            Button { page = 0 } label: {
+                Label("Home", systemImage: "house").font(.system(size: 12, weight: .medium))
+            }
+            Spacer()
+            Button { page = 1 } label: {
+                Label("Enhance", systemImage: "sparkles").font(.system(size: 12, weight: .medium))
+            }
+        }
+        .foregroundStyle(secondary)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .frame(height: 25)
     }
 
     private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
