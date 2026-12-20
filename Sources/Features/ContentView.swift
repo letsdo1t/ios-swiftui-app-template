@@ -1286,7 +1286,7 @@ struct ContentView: View {
             NaiseNotchCard("Quality", theme: theme, topPadding: 38) {
                 VStack(spacing: 0) {
                     qualityRow("Resolution") {
-                        Text("1080p").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.selText).padding(.horizontal, 12).frame(height: 32).background(theme.selFill, in: Capsule()).padding(3).background(inactiveFill, in: Capsule())
+                        segmented(["1080p", "1440p", "4K"], selection: resolution) { resolution = $0 }
                     }
                     Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
                     qualityRow("Frame Rate") {
@@ -2059,8 +2059,8 @@ struct ContentView: View {
             return
         }
 
-        guard resolution == "1080p", [30, 60].contains(selectedFPS) else {
-            failure = "Select 1080p and 30 or 60 FPS."
+        guard ["1080p", "1440p", "4K"].contains(resolution), [30, 60].contains(selectedFPS) else {
+            failure = "Select 1080p, 1440p or 4K and 30 or 60 FPS."
             return
         }
 
@@ -2098,7 +2098,7 @@ struct ContentView: View {
         player = nil
         let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
 
-        let selectedResolution = "1080p"
+        let selectedResolution = resolution
         let selectedFrameRate = selectedFPS
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
