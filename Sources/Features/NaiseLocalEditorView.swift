@@ -153,6 +153,7 @@ struct NaiseLocalEditorView: View {
     private var ratio: CGFloat { CGFloat(request.source.width) / CGFloat(max(1, request.source.height)) }
     private var maxSongStart: Double { max(0, songDuration - min(duration, songDuration)) }
     private var ink: Color { scheme == .dark ? .white : .black }
+    private var typingOnVideo: Bool { tool == .text && editingText }
 
     var body: some View {
         GeometryReader { geo in
@@ -162,8 +163,10 @@ struct NaiseLocalEditorView: View {
                 if wide {
                     HStack(alignment: .top, spacing: 12) {
                         preview.frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(!exporting)
-                        ScrollView { VStack(spacing: 12) { toolbar; controls } }
-                            .frame(width: min(340, geo.size.width * 0.47))
+                        if !typingOnVideo {
+                            ScrollView { VStack(spacing: 12) { toolbar; controls } }
+                                .frame(width: min(340, geo.size.width * 0.47))
+                        }
                     }
                 } else {
                     // Size the video and tool panel from the space actually left
@@ -171,19 +174,25 @@ struct NaiseLocalEditorView: View {
                     // A flexible preview must never consume the controls' height.
                     GeometryReader { space in
                         let available = max(0, space.size.height - 81) // 61 pt toolbar + two 10 pt gaps
-                        let previewFloor = min(editingText ? CGFloat(92) : CGFloat(140), available * 0.38)
+                        let previewFloor = min(CGFloat(140), available * 0.38)
                         let panelHeight = min(preferredPanelHeight, max(0, available - previewFloor))
-                        let previewHeight = max(0, available - panelHeight)
+                        // In text entry mode reserve the entire remaining safe area
+                        // for the canvas. The keyboard is already reflected in space.
+                        // Keep preview at the same structural location so focus survives.
+                        let previewHeight = typingOnVideo
+                            ? max(0, space.size.height)
+                            : max(0, available - panelHeight)
                         VStack(spacing: 10) {
                             preview
                                 .frame(height: previewHeight)
                                 .allowsHitTesting(!exporting)
-                            toolbar.frame(height: 61)
-                            ScrollView { controls }
-                                .scrollIndicators(.visible)
-                                .scrollBounceBehavior(.basedOnSize)
-                                .scrollDismissesKeyboard(.interactively)
-                                .frame(height: panelHeight)
+                            if !typingOnVideo {
+                                toolbar.frame(height: 61)
+                                ScrollView { controls }
+                                    .scrollIndicators(.visible)
+                                    .scrollBounceBehavior(.basedOnSize)
+                                    .frame(height: panelHeight)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -232,7 +241,7 @@ struct NaiseLocalEditorView: View {
 
     private var preferredPanelHeight: CGFloat {
         switch tool {
-        case .text: return 220
+        case .text: return 182
         case .music: return mix.songURL != nil ? 315 : (importing ? 112 : 76)
         case .audio: return 132
         }
@@ -247,12 +256,17 @@ struct NaiseLocalEditorView: View {
             Spacer()
             Text(tool.rawValue).font(.headline)
             Spacer()
-            Button("Done") {
-                editingText = false
+            Button(typingOnVideo ? "Done" : changed ? "Apply" : "Done") {
+                if typingOnVideo {
+                    // Finish typing, not the entire edit. Let the user position and
+                    // style the text, listen to music, and apply when satisfied.
+                    editingText = false
+                    return
+                }
                 if changed { Task { await export() } } else { dismiss() }
             }
             .fontWeight(.semibold)
-            .disabled(exporting || importing || !ready)
+            .disabled(exporting || importing || (!ready && !typingOnVideo))
         }
         .frame(height: 42)
     }
@@ -266,10 +280,10 @@ struct NaiseLocalEditorView: View {
                 Color.black
                 ZStack {
                     NaisePlayerSurface(player: player)
-                    if let image = overlay.image(size: size) {
+                    if !typingOnVideo, let image = overlay.image(size: size) {
                         Image(uiImage: image).resizable().allowsHitTesting(false)
                     }
-                    if tool == .text, overlay.hasText {
+                    if tool == .text, overlay.hasText, !typingOnVideo {
                         Color.clear.contentShape(Rectangle())
                             .gesture(DragGesture().onChanged { change in
                                 if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(overlay.x), y: CGFloat(overlay.y)) }
@@ -285,9 +299,11 @@ struct NaiseLocalEditorView: View {
                                 if startRotation == nil { startRotation = overlay.radians }
                                 overlay.radians = (startRotation ?? overlay.radians) + angle.radians
                             }.onEnded { _ in startRotation = nil })
-                            .accessibilityLabel("Move, resize or rotate text")
+                            .onTapGesture { beginTyping() }
+                            .accessibilityLabel("Tap to edit, drag, pinch or rotate text")
+                            .accessibilityAction { beginTyping() }
                     } else if tool == .text && !editingText {
-                        Button { editingText = true } label: {
+                        Button { beginTyping() } label: {
                             Label("Add text", systemImage: "textformat")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.white)
@@ -296,29 +312,74 @@ struct NaiseLocalEditorView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    if tool == .text {
+                        // This field stays mounted while entering and leaving focus.
+                        // It is positioned within the fitted video, not below it.
+                        canvasTextField(size: size)
+                    }
                 }.frame(width: width, height: height).clipped()
                 if !ready { ProgressView().tint(.white) }
-                HStack(spacing: 8) {
-                    Button { togglePlayback() } label: {
-                        Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 28, height: 32)
-                    }.accessibilityLabel(playing ? "Pause" : "Play")
-                    Text(clock(position)).font(.caption2.monospacedDigit())
-                    Slider(value: $position, in: 0...max(0.01, duration), onEditingChanged: { active in
-                        scrubbing = active
-                        if !active { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
-                    })
-                    Text(clock(duration)).font(.caption2.monospacedDigit())
+                if !typingOnVideo {
+                    HStack(spacing: 8) {
+                        Button { togglePlayback() } label: {
+                            Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 28, height: 32)
+                        }.accessibilityLabel(playing ? "Pause" : "Play")
+                        Text(clock(position)).font(.caption2.monospacedDigit())
+                        Slider(value: $position, in: 0...max(0.01, duration), onEditingChanged: { active in
+                            scrubbing = active
+                            if !active { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
+                        })
+                        Text(clock(duration)).font(.caption2.monospacedDigit())
+                    }
+                    .tint(.white)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .padding(8)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .disabled(!ready || exporting)
                 }
-                .tint(.white)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: Capsule())
-                .padding(8)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .disabled(!ready || exporting)
             }
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }
+    }
+
+    private func beginTyping() {
+        guard tool == .text, !exporting, !importing else { return }
+        player.pause()
+        editingText = true
+    }
+
+    private func canvasFont(size: CGFloat) -> Font {
+        switch overlay.font {
+        case .modern: return .system(size: size, weight: .semibold)
+        case .classic: return .custom("Georgia-Italic", size: size)
+        case .mono: return .system(size: size, weight: .medium, design: .monospaced)
+        }
+    }
+
+    private func canvasTextField(size: CGSize) -> some View {
+        // Slightly magnify tiny type while the keyboard is visible for legibility.
+        // Actual size and normalized position remain unchanged for the raster/export.
+        let pointSize = max(CGFloat(14), min(size.width, size.height) * CGFloat(overlay.scale))
+        let alignment: TextAlignment = overlay.alignment == 0 ? .leading : overlay.alignment == 2 ? .trailing : .center
+        return TextField("Type here", text: $overlay.value, prompt: Text("Type here").foregroundColor(.white.opacity(0.85)), axis: .vertical)
+            .focused($editingText)
+            .font(canvasFont(size: pointSize))
+            .multilineTextAlignment(alignment)
+            .foregroundStyle(Color(uiColor: overlay.color.uiColor))
+            .tint(.white)
+            .lineLimit(1...6)
+            .padding(4)
+            .frame(width: max(1, size.width * 0.88))
+            .background(overlay.background ? Color.black.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            .rotationEffect(.radians(overlay.radians))
+            .position(x: size.width * CGFloat(overlay.x), y: size.height * CGFloat(overlay.y))
+            .opacity(typingOnVideo ? 1 : 0)
+            .allowsHitTesting(typingOnVideo)
+            .accessibilityHidden(!typingOnVideo)
+            .accessibilityLabel("Type text on video")
     }
 
     private var toolbar: some View {
@@ -326,7 +387,7 @@ struct NaiseLocalEditorView: View {
             ForEach(NaiseEditorTool.allCases) { item in
                 Button {
                     if item == .text && tool == .text {
-                        editingText = true
+                        beginTyping()
                     } else {
                         editingText = false
                         tool = item
@@ -350,9 +411,12 @@ struct NaiseLocalEditorView: View {
         VStack(alignment: .leading, spacing: 10) {
             switch tool {
             case .text:
-                TextField("Add text to video", text: $overlay.value, axis: .vertical)
-                    .lineLimit(1...3).focused($editingText)
-                    .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                Button { beginTyping() } label: {
+                    Label(overlay.hasText ? "Edit text" : "Add text", systemImage: "textformat")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                }.buttonStyle(.plain)
                 HStack(spacing: 4) {
                     ForEach(NaiseEditorFont.allCases, id: \.self) { font in
                         Button(font.rawValue) { overlay.font = font }
