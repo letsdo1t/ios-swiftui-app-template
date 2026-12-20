@@ -6,6 +6,12 @@ import UIKit
 final class NaiseAppDelegate: NSObject, UIApplicationDelegate {
   @MainActor static var orientationMask: UIInterfaceOrientationMask = .portrait
 
+  func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                   completionHandler: @escaping () -> Void) {
+    guard identifier == NaiseBackgroundDownloads.identifier else { completionHandler(); return }
+    Task { @MainActor in NaiseBackgroundDownloads.shared.attachCompletion(completionHandler) }
+  }
+
   func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
     MainActor.assumeIsolated { NaiseAppDelegate.orientationMask }
   }
@@ -25,3 +31,4 @@ struct NaisePlusApp: App {
     }
   }
 }
+

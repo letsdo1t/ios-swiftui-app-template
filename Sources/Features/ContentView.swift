@@ -543,7 +543,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, includeWhatsApp: Bool, allowHDRFallback: Bool, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
@@ -553,20 +553,16 @@ private enum NaiseAPI {
         }
         let totalBytes = size.int64Value
         let chunkBytes = 8 * 1024 * 1024
-        // Only check capabilities when a new, non-default option is requested.
-        // This prevents older backends from silently ignoring the new controls.
-        if sharpenMode == "on" || interframeMode == "off" {
-            var healthRequest = try request("health", base: base, token: token)
-            healthRequest.timeoutInterval = 15
-            let (healthData, healthResponse) = try await session.data(for: healthRequest)
-            try validated(healthResponse, data: healthData, expected: 200)
-            let capabilities = try JSONSerialization.jsonObject(with: healthData) as? [String: Any]
-            let sharpenModes = capabilities?["sharpen_modes"] as? [String] ?? []
-            let interframeModes = capabilities?["interframe_modes"] as? [String] ?? []
-            guard sharpenModes.contains(sharpenMode), interframeModes.contains(interframeMode) else {
-                throw NSError(domain: "Naise+", code: 409,
-                              userInfo: [NSLocalizedDescriptionKey: "Update and restart the Naise+ backend to use the new Enhancement options."])
-            }
+        // Manual choices and scoped background downloads require the updated server.
+        var healthRequest = try request("health", base: base, token: token)
+        healthRequest.timeoutInterval = 15
+        let (healthData, healthResponse) = try await session.data(for: healthRequest)
+        try validated(healthResponse, data: healthData, expected: 200)
+        let capabilities = try JSONSerialization.jsonObject(with: healthData) as? [String: Any]
+        guard capabilities?["manual_export_v1"] as? Bool == true,
+              capabilities?["background_download_v1"] as? Bool == true else {
+            throw NSError(domain: "Naise+", code: 409,
+                          userInfo: [NSLocalizedDescriptionKey: "Install and restart the Manual Control backend update first."])
         }
         try await reserveUpload(id: uploadID, totalBytes: totalBytes, base: base, token: token)
         let input = try FileHandle(forReadingFrom: video)
@@ -608,6 +604,8 @@ private enum NaiseAPI {
         field("sharpen_mode", sharpenMode)
         field("interframe_mode", interframeMode)
         field("platform", platform)
+        field("whatsapp_copy", includeWhatsApp ? "true" : "false")
+        field("allow_hdr_fallback", allowHDRFallback ? "true" : "false")
         body.append(Data("--\(boundary)--\r\n".utf8))
         var processRequest = try request("process", base: base, token: token, method: "POST")
         processRequest.timeoutInterval = 1800
@@ -649,87 +647,40 @@ private enum NaiseAPI {
         try validated(response, data: data, expected: 200)
         return try JSONDecoder().decode(NaiseJobStatus.self, from: data)
     }
-    static func downloadWhatsApp(
-        job: String,
-        base: String,
-        token: String
-    ) async throws -> URL {
+    private struct DownloadTicket: Decodable { let ticket: String }
 
-        let (tempURL, response) = try await session.download(
-            for: request(
-                "jobs/\(job)/whatsapp",
-                base: base,
-                token: token
-            )
-        )
-
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-
-        try validated(response, data: Data(), expected: 200)
+    @MainActor
+    private static func backgroundVideo(job: String, variant: String, base: String, token: String) async throws -> URL {
+        let ticketRequest = try request("jobs/\(job)/download-ticket/\(variant)", base: base, token: token)
+        let (data, response) = try await session.data(for: ticketRequest)
+        try validated(response, data: data, expected: 200)
+        let ticket = try JSONDecoder().decode(DownloadTicket.self, from: data).ticket
+        var transfer = try request("jobs/\(job)/background-download/\(variant)", base: base, token: token)
+        transfer.setValue(nil, forHTTPHeaderField: "X-API-Key")
+        transfer.setValue("Bearer \(ticket)", forHTTPHeaderField: "Authorization")
+        let local = try await NaiseBackgroundDownloads.shared.download(transfer)
+        var accepted = false
+        defer { if !accepted { try? FileManager.default.removeItem(at: local) } }
         try Task.checkCancellation()
-
-        let attributes = try FileManager.default.attributesOfItem(
-            atPath: tempURL.path
-        )
-
-        guard let size = attributes[.size] as? NSNumber,
-              size.int64Value > 0,
-              size.int64Value <= 32_000_000 else {
-
-            throw NSError(
-                domain: "Naise+",
-                code: 422,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Invalid Auto HQ video size."
-                ]
-            )
+        let attributes = try FileManager.default.attributesOfItem(atPath: local.path)
+        guard let size = attributes[.size] as? NSNumber, size.int64Value > 0,
+              variant != "whatsapp" || size.int64Value <= 32_000_000 else {
+            throw NSError(domain: "Naise+", code: 422, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid downloaded video size."
+            ])
         }
-
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent(
-                "NaisePlus_WhatsApp_\(UUID().uuidString).mp4"
-            )
-
-        try FileManager.default.moveItem(at: tempURL, to: dest)
-
-        return dest
+        accepted = true
+        return local
     }
 
-    static func download(job: String, base: String, token: String) async throws -> URL {
-        let (tempURL, response) = try await session.download(
-            for: request("jobs/\(job)/download", base: base, token: token)
-        )
-
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-
-        try validated(response, data: Data(), expected: 200)
-
-        let attributes = try FileManager.default.attributesOfItem(
-            atPath: tempURL.path
-        )
-
-        // Master exports for social platforms are not subject to the WhatsApp 32 MB cap.
-        // The WhatsApp derivative is validated separately in downloadWhatsApp().
-        guard let size = attributes[.size] as? NSNumber,
-              size.int64Value > 0 else {
-            throw NSError(
-                domain: "Naise+",
-                code: 422,
-                userInfo: [NSLocalizedDescriptionKey: "Master video download is empty or invalid."]
-            )
-        }
-
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NaisePlus_\(UUID().uuidString).mp4")
-
-        try FileManager.default.moveItem(at: tempURL, to: dest)
-        return dest
+    @MainActor static func downloadWhatsApp(job: String, base: String, token: String) async throws -> URL {
+        try await backgroundVideo(job: job, variant: "whatsapp", base: base, token: token)
     }
+
+    @MainActor static func download(job: String, base: String, token: String) async throws -> URL {
+        try await backgroundVideo(job: job, variant: "master", base: base, token: token)
+    }
+
 }
 
 // MARK: - Naise+ v13 UI: matches the Light / Dark poster + web mockup polish (iOS 17+)
@@ -752,15 +703,19 @@ struct ContentView: View {
     @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
     @State private var importDiagnostic = ""
-    @State private var platform = "WhatsApp"
-    @State private var resolution = "1080p"
-    @State private var selectedFPS = 60
+    @State private var platform = ""
+    @State private var includeWhatsAppCopy = false
+    @State private var allowHDRFallback = false
+    @State private var resultPlatform = ""
+    @State private var whatsappSDRFallback = false
+    @State private var resolution = ""
+    @State private var selectedFPS = 0
     @State private var activeUploadID = ""
     @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
     @State private var sharpenEnabled = false
-    @State private var smartInterframeEnabled = true
+    @State private var smartInterframeEnabled = false
     @State private var page = 0
     @State private var processing = false
     @State private var progress = 0
@@ -838,6 +793,11 @@ struct ContentView: View {
             NaiseOrientation.lock(landscape: landscape)
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background && processing {
+                NaiseProcessingGrace.shared.begin()
+            } else if phase == .active {
+                NaiseProcessingGrace.shared.end()
+            }
             guard phase == .active, !showFullscreen else { return }
             NaiseOrientation.lock(landscape: pageLandscape)
         }
@@ -1365,11 +1325,18 @@ struct ContentView: View {
         NaiseNotchCard("Platform", theme: theme, topPadding: 42) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(platformNames, id: \.self) { name in
-                    Button { platform = name } label: { platformTile(name) }
+                    Button {
+                        if platform != name {
+                            platform = name
+                            includeWhatsAppCopy = false
+                            allowHDRFallback = false
+                        }
+                    } label: { platformTile(name) }
                         .buttonStyle(NaisePressStyle())
                         .accessibilityLabel(name)
                 }
             }
+            .disabled(processing)
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
         }
@@ -1387,6 +1354,7 @@ struct ContentView: View {
                     segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
                 }
             }
+            .disabled(processing)
             .padding(.horizontal, 16)
             .padding(.bottom, 2)
         }
@@ -1398,12 +1366,24 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
-                    enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
+                    enhanceTile("HDR", "OFF = SDR", "sun.max", $hdrEnabled)
                     enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
                 }
                 HStack(spacing: 10) {
                     enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
-                    enhanceTile("AI Smart Interframe", "AI when needed", "film", $smartInterframeEnabled, onLabel: "AUTO")
+                    enhanceTile("AI Smart Interframe", "AI when enabled", "film", $smartInterframeEnabled)
+                }
+                if platform == "WhatsApp" {
+                    Toggle("Also create WhatsApp Optimized", isOn: $includeWhatsAppCopy)
+                        .font(.system(size: 13, weight: .medium))
+                        .disabled(processing)
+                    Text("Master follows selected quality. Optimized copy: up to Full HD • 59.94 FPS • 32 MB.")
+                        .font(.caption2).foregroundStyle(secondary)
+                    if includeWhatsAppCopy && hdrEnabled {
+                        Toggle("Allow SDR fallback if HDR fails", isOn: $allowHDRFallback)
+                            .font(.system(size: 13, weight: .medium))
+                            .disabled(processing)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -1764,7 +1744,7 @@ struct ContentView: View {
                     Button {
                         guard let file, validateResultAction(file), !isSavingToPhotos else { return }
                         player?.pause()
-                        let limit: Int64? = platform == "WhatsApp" || file.variant == .whatsapp ? 32_000_000 : nil
+                        let limit: Int64? = resultPlatform == "WhatsApp" || file.variant == .whatsapp ? 32_000_000 : nil
                         editorRequest = NaiseEditorRequest(source: file, tool: tool, maxBytes: limit)
                     } label: {
                         VStack(spacing: 4) {
@@ -1790,7 +1770,8 @@ struct ContentView: View {
                     .font(.system(size: 11.5)).foregroundStyle(secondary)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 if let file {
-                    Text(file.color).font(.system(size: 10.5)).foregroundStyle(secondary)
+                    Text(file.variant == .whatsapp && whatsappSDRFallback ? "SDR · HDR fallback (allowed)" : file.color)
+                        .font(.system(size: 10.5)).foregroundStyle(secondary)
                         .lineLimit(1)
                 }
             }
@@ -2169,6 +2150,17 @@ struct ContentView: View {
             )
 
             importDiagnostic = sourceLabel
+            platform = ""
+            resolution = ""
+            selectedFPS = 0
+            denoiseEnabled = false
+            hdrEnabled = false
+            vividEnabled = false
+            sharpenEnabled = false
+            smartInterframeEnabled = false
+            includeWhatsAppCopy = false
+            allowHDRFallback = false
+            whatsappSDRFallback = false
             outputs = NaiseResultFiles()
             inputURL = url
             player = nil
@@ -2211,6 +2203,10 @@ struct ContentView: View {
             return
         }
 
+        guard platformNames.contains(platform) else {
+            failure = "Choose your export platform first."
+            return
+        }
         guard ["1080p", "1440p", "4K"].contains(resolution), [30, 60].contains(selectedFPS) else {
             failure = "Select 1080p, 1440p or 4K and 30 or 60 FPS."
             return
@@ -2248,7 +2244,13 @@ struct ContentView: View {
         stage = "Uploading"
         outputs = NaiseResultFiles()
         player = nil
-        let preferred: NaiseVariant = platform == "WhatsApp" ? .whatsapp : .master
+        // Always start on Master. The user selects the optional optimized copy.
+        let preferred: NaiseVariant = .master
+        let selectedPlatform = platform
+        let selectedWhatsApp = platform == "WhatsApp" && includeWhatsAppCopy
+        let selectedFallback = selectedWhatsApp && hdrEnabled && allowHDRFallback
+        resultPlatform = selectedPlatform
+        whatsappSDRFallback = false
 
         let selectedResolution = resolution
         let selectedFrameRate = selectedFPS
@@ -2273,6 +2275,7 @@ struct ContentView: View {
                 activeJobToken = ""
                 activeTask = nil
                 processing = false
+                NaiseProcessingGrace.shared.end()
             }
 
             var uploadCompleted = false
@@ -2289,7 +2292,9 @@ struct ContentView: View {
                     denoiseMode: selectedDenoiseMode,
                     sharpenMode: selectedSharpenMode,
                     interframeMode: selectedInterframeMode,
-                    platform: platform,
+                    platform: selectedPlatform,
+                    includeWhatsApp: selectedWhatsApp,
+                    allowHDRFallback: selectedFallback,
                     base: base,
                     token: token,
                     onProgress: { sent, total in
@@ -2315,7 +2320,8 @@ struct ContentView: View {
                 try await poll(
                     job: job,
                     base: base,
-                    token: token
+                    token: token,
+                    includeWhatsApp: selectedWhatsApp
                 )
 
             } catch is CancellationError {
@@ -2401,7 +2407,8 @@ struct ContentView: View {
     private func poll(
         job: String,
         base: String,
-        token: String
+        token: String,
+        includeWhatsApp: Bool
     ) async throws {
 
         let clock = ContinuousClock()
@@ -2452,11 +2459,14 @@ struct ContentView: View {
                     catch { transferError = error }
                 }
                 try Task.checkCancellation()
-                if status.whatsapp_state == "failed" {
-                    outputs.failed(.whatsapp, message: "Optimization unavailable.")
-                } else if status.isReady(.whatsapp) {
-                    do { try await fetchOutput(.whatsapp, job: job, base: base, token: token) }
-                    catch { transferError = error }
+                if includeWhatsApp {
+                    whatsappSDRFallback = status.whatsapp_fallback == true
+                    if status.whatsapp_state == "failed" {
+                        outputs.failed(.whatsapp, message: "Optimization unavailable. Master kept.")
+                    } else if status.isReady(.whatsapp) {
+                        do { try await fetchOutput(.whatsapp, job: job, base: base, token: token) }
+                        catch { transferError = error }
+                    }
                 }
                 if let transferError { throw transferError }
 
@@ -2476,6 +2486,9 @@ struct ContentView: View {
                     stage = status.whatsapp_fallback == true
                         ? "WhatsApp SDR compatibility copy"
                         : "Ready"
+                    if includeWhatsApp, outputs.errors[.whatsapp] != nil {
+                        failure = "WhatsApp Optimized is unavailable. Your Master video has been kept."
+                    }
                     return
 
                 case "cancelling":
@@ -2536,6 +2549,17 @@ struct ContentView: View {
                     )
                 }
 
+                // iOS may suspend the polling coroutine while another app is open.
+                // A background network interruption must not discard the current job.
+                if isRetryableNetworkError(error) && UIApplication.shared.applicationState != .active {
+                    while UIApplication.shared.applicationState != .active {
+                        try Task.checkCancellation()
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                    retries = 0
+                    stage = "Checking active job"
+                    continue
+                }
                 guard isRetryableNetworkError(error),
                       retries < 5 else {
 
@@ -3273,3 +3297,4 @@ struct NaiseFullscreenPlayer: View {
         }
     }
 }
+
