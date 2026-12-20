@@ -142,9 +142,6 @@ struct NaiseLocalEditorView: View {
 }
 
 private enum NaiseLocalVideoExporter {
-    private static let invalidHDR = NSError(domain: "NaiseLocalEditor", code: 701,
-        userInfo: [NSLocalizedDescriptionKey: "Export stopped: the source is not verified as 10-bit HLG. The original Enhanced video has not been changed."])
-
     static func export(sourceURL: URL, songURL: URL?, muteOriginal: Bool, songVolume: Float,
                        fadeInDuration: Double, fadeOutDuration: Double, text: String,
                        progress: @escaping (Double) -> Void) async throws -> URL {
@@ -153,7 +150,7 @@ private enum NaiseLocalVideoExporter {
             throw NSError(domain: "NaiseLocalEditor", code: 702, userInfo: [NSLocalizedDescriptionKey: "The Enhanced video has no video track."])
         }
         let sourceDescriptions = try await sourceVideo.load(.formatDescriptions)
-        guard sourceDescriptions.contains(where: isTenBitHLG) else { throw invalidHDR }
+        let sourceColorEvidence = sourceDescriptions.map { NaiseLocalOutput.ColorEvidence($0) }
 
         let duration = try await source.load(.duration)
         let naturalSize = try await sourceVideo.load(.naturalSize)
@@ -227,9 +224,20 @@ private enum NaiseLocalVideoExporter {
         let exportFPS = frameRate > 0 ? max(1, Int32(frameRate.rounded())) : 60
         videoComposition.frameDuration = CMTime(value: 1, timescale: exportFPS)
         videoComposition.instructions = [instruction]
-        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_2020
-        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_2100_HLG
-        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_2020
+        // Preserve the source color metadata. Never label SDR or unknown footage as HLG.
+        // Only propagate a value when every source format description agrees.
+        let primariesValues = Set(sourceColorEvidence.compactMap(\.primaries))
+        let transferValues = Set(sourceColorEvidence.compactMap(\.transfer))
+        let matrixValues = Set(sourceColorEvidence.compactMap(\.matrix))
+        videoComposition.colorPrimaries =
+            !sourceColorEvidence.isEmpty && sourceColorEvidence.allSatisfy { $0.primaries != nil } && primariesValues.count == 1
+            ? primariesValues.first : nil
+        videoComposition.colorTransferFunction =
+            !sourceColorEvidence.isEmpty && sourceColorEvidence.allSatisfy { $0.transfer != nil } && transferValues.count == 1
+            ? transferValues.first : nil
+        videoComposition.colorYCbCrMatrix =
+            !sourceColorEvidence.isEmpty && sourceColorEvidence.allSatisfy { $0.matrix != nil } && matrixValues.count == 1
+            ? matrixValues.first : nil
 
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanText.isEmpty {
@@ -279,17 +287,8 @@ private enum NaiseLocalVideoExporter {
             try? FileManager.default.removeItem(at: outputURL)
             throw NSError(domain: "NaiseLocalEditor", code: 709, userInfo: [NSLocalizedDescriptionKey: "Exported file has no video track."])
         }
-        let resultDescriptions = try await resultVideo.load(.formatDescriptions)
-        guard resultDescriptions.contains(where: isTenBitHLG) else {
-            try? FileManager.default.removeItem(at: outputURL)
-            throw invalidHDR
-        }
         progress(1)
         return outputURL
     }
 
-    private static func isTenBitHLG(_ description: CMFormatDescription) -> Bool {
-        let evidence = NaiseLocalOutput.ColorEvidence(description)
-        return NaiseLocalOutput.colorLabel([evidence]) == "10-bit HLG HDR ✓"
-    }
 }
