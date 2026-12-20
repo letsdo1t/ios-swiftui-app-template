@@ -712,6 +712,7 @@ private enum NaiseAPI {
 // dark-mode glow streak on Home, sharper before/after contrast. API logic unchanged.
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("naiseServerURL") private var serverURL = ""
     @State private var serverToken = ""
     // Only track the current processing session in memory. Never restore an old job.
@@ -756,6 +757,13 @@ struct ContentView: View {
     @State private var previewPortrait = true
     @State private var showFullscreen = false
 
+    // Use the imported video's displayed orientation, not the phone position
+    // or the manually selected preview ratio. Home remains portrait.
+    private var pageLandscape: Bool {
+        (page == 1 || page == 2) && inputURL != nil &&
+        clip.height > 0 && clip.width > clip.height
+    }
+
     private var revealed: Bool { revealedPage == page }
     private func replayReveal() {
         Task { @MainActor in
@@ -782,8 +790,8 @@ struct ContentView: View {
             ScrollView {
                 Group {
                     switch page {
-                    case 1: enhanceScreen
-                    case 2: resultScreen
+                    case 1: enhanceScreen(wide: geo.size.width > geo.size.height)
+                    case 2: resultScreen(wide: geo.size.width > geo.size.height)
                     default: homeScreen
                     }
                 }
@@ -798,6 +806,14 @@ struct ContentView: View {
         }
         .onAppear { replayReveal() }
         .onChange(of: page) { replayReveal() }
+        .onChange(of: pageLandscape, initial: true) { _, landscape in
+            guard !showFullscreen else { return }
+            NaiseOrientation.lock(landscape: landscape)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !showFullscreen else { return }
+            NaiseOrientation.lock(landscape: pageLandscape)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
         .background { appBackground.ignoresSafeArea() }
         .foregroundStyle(ink)
@@ -815,7 +831,9 @@ struct ContentView: View {
                 NaiseLocalEditorView(sourceURL: source)
             }
         }
-        .fullScreenCover(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen, onDismiss: {
+            NaiseOrientation.lock(landscape: pageLandscape)
+        }) {
             if let player {
                 NaiseFullscreenPlayer(player: player, startLandscape: !previewPortrait)
             }
@@ -1285,96 +1303,123 @@ struct ContentView: View {
         .disabled(processing)
     }
 
-    private var enhanceScreen: some View {
+    private func enhanceScreen(wide: Bool) -> some View {
         VStack(spacing: 10) {
             header("Enhance").naiseReveal(revealed, 0)
-
-            NaiseNotchCard("Platform", theme: theme, topPadding: 42) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                    ForEach(platformNames, id: \.self) { name in
-                        Button { platform = name } label: { platformTile(name) }
-                            .buttonStyle(NaisePressStyle())
-                            .accessibilityLabel(name)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 12)
-            }
-            .naiseReveal(revealed, 1)
-
-            NaiseNotchCard("Quality", theme: theme, topPadding: 38) {
-                VStack(spacing: 0) {
-                    qualityRow("Resolution") {
-                        segmented(["1080p", "1440p", "4K"], selection: resolution) { resolution = $0 }
-                    }
-                    Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
-                    qualityRow("Frame Rate") {
-                        segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 2)
-            }
-            .naiseReveal(revealed, 2)
-
-            NaiseNotchCard("Enhancement", theme: theme, topPadding: 42) {
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) {
-                        enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
-                        enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
-                        enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
-                    }
-                    HStack(spacing: 10) {
-                        enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
-                        enhanceTile("AI Smart Interframe", "AI when needed", "film", $smartInterframeEnabled, onLabel: "AUTO")
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-            }
-            .naiseReveal(revealed, 3)
-
-            Group {
-                if processing {
+            if wide {
+                HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 10) {
-                        exportProgressButton
-                        glassButton("Cancel Processing", symbol: "xmark.circle") {
-                            let job = activeJobID
-                            let upload = activeUploadID
-                            let base = activeJobBase
-                            let token = activeJobToken
-                            let taskToCancel = activeTask
-                            stage = "Cancelling…"
-                            Task {
-                                // Notify the backend before cancelling the local task.
-                                // Otherwise the GPU worker can continue after the UI says cancelled.
-                                if !job.isEmpty {
-                                    await NaiseAPI.cancelJob(id: job, base: base, token: token)
-                                    taskToCancel?.cancel()
-                                } else if !upload.isEmpty {
-                                    await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
-                                    taskToCancel?.cancel()
-                                }
+                        platformCard
+                        qualityCard
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 10) {
+                        enhancementCard
+                        enhanceExportControls
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                platformCard
+                qualityCard
+                enhancementCard
+                enhanceExportControls
+            }
+        }
+    }
+
+    private var platformCard: some View {
+        NaiseNotchCard("Platform", theme: theme, topPadding: 42) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(platformNames, id: \.self) { name in
+                    Button { platform = name } label: { platformTile(name) }
+                        .buttonStyle(NaisePressStyle())
+                        .accessibilityLabel(name)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+        }
+        .naiseReveal(revealed, 1)
+    }
+
+    private var qualityCard: some View {
+        NaiseNotchCard("Quality", theme: theme, topPadding: 38) {
+            VStack(spacing: 0) {
+                qualityRow("Resolution") {
+                    segmented(["1080p", "1440p", "4K"], selection: resolution) { resolution = $0 }
+                }
+                Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
+                qualityRow("Frame Rate") {
+                    segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 2)
+        }
+        .naiseReveal(revealed, 2)
+    }
+
+    private var enhancementCard: some View {
+        NaiseNotchCard("Enhancement", theme: theme, topPadding: 42) {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
+                    enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
+                    enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
+                }
+                HStack(spacing: 10) {
+                    enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
+                    enhanceTile("AI Smart Interframe", "AI when needed", "film", $smartInterframeEnabled, onLabel: "AUTO")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+        .naiseReveal(revealed, 3)
+    }
+
+    private var enhanceExportControls: some View {
+        Group {
+            if processing {
+                VStack(spacing: 10) {
+                    exportProgressButton
+                    glassButton("Cancel Processing", symbol: "xmark.circle") {
+                        let job = activeJobID
+                        let upload = activeUploadID
+                        let base = activeJobBase
+                        let token = activeJobToken
+                        let taskToCancel = activeTask
+                        stage = "Cancelling…"
+                        Task {
+                            // Notify the backend before cancelling the local task.
+                            // Otherwise the GPU worker can continue after the UI says cancelled.
+                            if !job.isEmpty {
+                                await NaiseAPI.cancelJob(id: job, base: base, token: token)
+                                taskToCancel?.cancel()
+                            } else if !upload.isEmpty {
+                                await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
+                                taskToCancel?.cancel()
                             }
                         }
                     }
-                } else {
-                    metalButton("Enhance & Export", symbol: "sparkles") {
-                        if inputURL == nil {
-                            failure = "Import a video first (Home → Import Video)."
-                        } else if serverURL.isEmpty {
-                            failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
-                            settings = true
-                        } else {
-                            beginProcessing()
-                        }
-                    }
-                    .buttonStyle(NaisePressStyle())
-                    .naiseShine(Capsule(), active: true)
                 }
+            } else {
+                metalButton("Enhance & Export", symbol: "sparkles") {
+                    if inputURL == nil {
+                        failure = "Import a video first (Home → Import Video)."
+                    } else if serverURL.isEmpty {
+                        failure = "Add your HTTPS tunnel URL in Settings (•••) to export."
+                        settings = true
+                    } else {
+                        beginProcessing()
+                    }
+                }
+                .buttonStyle(NaisePressStyle())
+                .naiseShine(Capsule(), active: true)
             }
-            .naiseReveal(revealed, 4)
         }
+        .naiseReveal(revealed, 4)
     }
 
     private var exportProgressButton: some View {
@@ -1569,15 +1614,6 @@ struct ContentView: View {
         }
     }
 
-    private func detectPortrait(_ url: URL) async -> Bool {
-        let asset = AVURLAsset(url: url)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let size = try? await track.load(.naturalSize),
-              let transform = try? await track.load(.preferredTransform) else { return true }
-        let r = size.applying(transform)
-        return abs(r.height) >= abs(r.width)
-    }
-
     private func openFullscreen(_ file: NaiseLocalOutput) {
         guard validateResultAction(file) else { return }
         if player == nil { player = AVPlayer(url: file.url) }
@@ -1646,96 +1682,114 @@ struct ContentView: View {
         .frame(minHeight: 220, maxHeight: .infinity)
     }
 
-    private var resultScreen: some View {
+    private func resultScreen(wide: Bool) -> some View {
         let file = outputs.selected
         let saved = file.map { outputs.saved.contains($0.url) } ?? false
 
         return VStack(spacing: 10) {
             header("Result").naiseReveal(revealed, 0)
-
-            resultPreview(file).naiseReveal(revealed, 1)
-
-            surface(radius: 20) {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
-                            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                        Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+            if wide {
+                HStack(alignment: .top, spacing: 10) {
+                    resultPreview(file)
+                        .frame(height: 244)
+                        .naiseReveal(revealed, 1)
+                    VStack(spacing: 10) {
+                        resultDetails(file)
+                        resultActions(file, saved: saved)
                     }
-                    Spacer(minLength: 0)
-                    Menu {
-                        ForEach(NaiseVariant.allCases, id: \.self) { variant in
-                            Button { outputs.select(variant) } label: {
-                                if variant == file?.variant { Label(variant.rawValue, systemImage: "checkmark") } else { Text(variant.rawValue) }
-                            }.disabled(outputs.files[variant] == nil)
-                        }
-                    } label: {
-                        Image(systemName: "rectangle.stack")
-                            .font(.system(size: 16))
-                            .frame(width: 40, height: 40)
-                            .background { naiseRoundFill(theme) }
-                    }
-                    .accessibilityLabel("Choose output")
-                    .disabled(file == nil || isSavingToPhotos)
-                    Button { showLocalEditor = true } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 16))
-                            .frame(width: 40, height: 40)
-                            .background { naiseRoundFill(theme) }
-                    }
-                    .buttonStyle(NaisePressStyle())
-                    .accessibilityLabel("Edit video")
-                    .disabled(file == nil || isSavingToPhotos)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 58)
+            } else {
+                resultPreview(file).naiseReveal(revealed, 1)
+                resultDetails(file)
+                resultActions(file, saved: saved)
             }
-            .naiseReveal(revealed, 2)
-
-            Group {
-                if let file {
-                    glassButton(
-                        isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
-                        symbol: "square.and.arrow.down"
-                    ) {
-                        outputs.select(file.variant)
-                        Task { await saveToPhotos(file.url) }
-                    }
-                    .disabled(saved || isSavingToPhotos)
-
-                    metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
-                        guard validateResultAction(file) else { return }
-                        shareItem = NaiseShareItem(url: file.url)
-                    }
-                    .disabled(isSavingToPhotos)
-                } else {
-                    glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
-                        .disabled(true)
-                    metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
-                        .disabled(true)
-                }
-            }
-            .naiseReveal(revealed, 3)
         }
-        .onAppear {
+        .onChange(of: file?.url, initial: true) { _, _ in
+            // Preview and player always follow the selected actual local file.
+            // Never change the exported file or save orientation here.
             if let file {
+                previewPortrait = file.height >= file.width
                 player = AVPlayer(url: file.url)
+            } else {
+                player = nil
             }
         }
         .onDisappear {
             player?.pause()
         }
-        .onChange(of: file?.url) {
-            if let url = outputs.selected?.url { player = AVPlayer(url: url) }
-        }
-        .task(id: file?.url) {
-            if let url = file?.url { previewPortrait = await detectPortrait(url) }
-        }
     }
+
+    private func resultDetails(_ file: NaiseLocalOutput?) -> some View {
+        surface(radius: 20) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
+                        .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+                Menu {
+                    ForEach(NaiseVariant.allCases, id: \.self) { variant in
+                        Button { outputs.select(variant) } label: {
+                            if variant == file?.variant { Label(variant.rawValue, systemImage: "checkmark") } else { Text(variant.rawValue) }
+                        }.disabled(outputs.files[variant] == nil)
+                    }
+                } label: {
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 16))
+                        .frame(width: 40, height: 40)
+                        .background { naiseRoundFill(theme) }
+                }
+                .accessibilityLabel("Choose output")
+                .disabled(file == nil || isSavingToPhotos)
+                Button { showLocalEditor = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16))
+                        .frame(width: 40, height: 40)
+                        .background { naiseRoundFill(theme) }
+                }
+                .buttonStyle(NaisePressStyle())
+                .accessibilityLabel("Edit video")
+                .disabled(file == nil || isSavingToPhotos)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 58)
+        }
+        .naiseReveal(revealed, 2)
+    }
+
+    private func resultActions(_ file: NaiseLocalOutput?, saved: Bool) -> some View {
+        Group {
+            if let file {
+                glassButton(
+                    isSavingToPhotos ? "SAVING..." : saved ? "SAVED TO PHOTOS" : "SAVE TO PHOTOS",
+                    symbol: "square.and.arrow.down"
+                ) {
+                    outputs.select(file.variant)
+                    Task { await saveToPhotos(file.url) }
+                }
+                .disabled(saved || isSavingToPhotos)
+
+                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {
+                    guard validateResultAction(file) else { return }
+                    shareItem = NaiseShareItem(url: file.url)
+                }
+                .disabled(isSavingToPhotos)
+            } else {
+                glassButton("SAVE TO PHOTOS", symbol: "square.and.arrow.down") {}
+                    .disabled(true)
+                metalButton("SHARE TO WHATSAPP", symbol: "square.and.arrow.up") {}
+                    .disabled(true)
+            }
+        }
+        .naiseReveal(revealed, 3)
+    }
+
     private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: 4 * sx, y: 52 * sy))
@@ -2942,12 +2996,25 @@ struct NaisePlatformIcon: View {
 // MARK: - Fullscreen result preview (9:16 portrait / 16:9 landscape)
 
 enum NaiseOrientation {
-    /// Locks the whole app to portrait, or to landscape while the fullscreen preview is open.
+    /// Lock the current app page (or fullscreen preview) to its requested orientation.
     @MainActor static func lock(landscape: Bool) {
         NaiseAppDelegate.orientationMask = landscape ? .landscape : .portrait
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+                ?? scenes.first(where: { $0.activationState == .foregroundInactive }) else { return }
+        let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first
+        var controller = window?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
+        let matches = landscape ? scene.interfaceOrientation.isLandscape : scene.interfaceOrientation == .portrait
+        guard !matches else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { error in
+            // iOS can refuse a geometry request during a presentation transition.
+            // Preserve the mask; the page/scene activation or cover dismissal reapplies it.
+            print("Naise orientation:", error.localizedDescription)
+        }
     }
 }
 
@@ -3092,11 +3159,10 @@ struct NaiseFullscreenPlayer: View {
         observer = nil
         hideTask?.cancel()
         player.pause()
-        NaiseOrientation.lock(landscape: false)
+        // ContentView's fullScreenCover onDismiss restores the page orientation.
     }
 
     private func close() {
-        NaiseOrientation.lock(landscape: false)
         dismiss()
     }
 
