@@ -697,10 +697,10 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("naiseServerURL") private var serverURL = ""
     @State private var serverToken = ""
-    // Persist only the backend job identity so an interrupted app session can reconnect.
-    // The backend remains the source of truth; output files are downloaded again after relaunch.
-    @AppStorage("naiseLastJobID") private var lastJobID = ""
-    @AppStorage("naiseLastJobBase") private var lastJobBase = ""
+    // Only track the current processing session in memory. Never restore an old job.
+    @State private var activeJobID = ""
+    @State private var activeJobBase = ""
+    @State private var activeJobToken = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var showVideoPicker = false
     @State private var inputURL: URL?
@@ -815,9 +815,10 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: { Text(clip.label) }
         .task {
-            // Restore credentials and reconnect to a persisted backend job when one exists.
+            // Remove only legacy recovery identifiers. Keep credentials and completed files.
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobID")
+            UserDefaults.standard.removeObject(forKey: "naiseLastJobBase")
             serverToken = NaiseKeychain.loadAndMigrate()
-            await resumeJobIfNeeded()
         }
     }
 
@@ -1315,20 +1316,21 @@ struct ContentView: View {
                     VStack(spacing: 10) {
                         exportProgressButton
                         glassButton("Cancel Processing", symbol: "xmark.circle") {
-                            let job = lastJobID
+                            let job = activeJobID
                             let upload = activeUploadID
-                            let base = lastJobBase.isEmpty ? serverURL : lastJobBase
-                            let token = serverToken
+                            let base = activeJobBase
+                            let token = activeJobToken
+                            let taskToCancel = activeTask
                             stage = "Cancelling…"
                             Task {
                                 // Notify the backend before cancelling the local task.
                                 // Otherwise the GPU worker can continue after the UI says cancelled.
                                 if !job.isEmpty {
                                     await NaiseAPI.cancelJob(id: job, base: base, token: token)
-                                    activeTask?.cancel()
+                                    taskToCancel?.cancel()
                                 } else if !upload.isEmpty {
                                     await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
-                                    activeTask?.cancel()
+                                    taskToCancel?.cancel()
                                 }
                             }
                         }
@@ -1830,14 +1832,6 @@ struct ContentView: View {
                 }
                 Section("Processing") {
                     Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
-                    if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
-                    Button("Reconnect to last job") { settings = false; Task { await resumeJobIfNeeded() } }
-                    if !lastJobID.isEmpty {
-                        Button("Forget saved job", role: .destructive) { forgetSavedJob() }
-                        Text("Use this if the server URL changed and the old job can't be reached. It only removes the saved reconnect info on this phone; nothing is deleted on the server.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
             }.navigationTitle("Naise+ Settings").toolbar {
                 Button("Done") {
@@ -2040,12 +2034,6 @@ struct ContentView: View {
 
         guard let inputURL, !processing, !isSavingToPhotos else { return }
 
-        guard lastJobID.isEmpty else {
-            failure = "An existing job is waiting. Open Settings to reconnect, or tap Forget saved job if it is no longer needed."
-            settings = true
-            return
-        }
-
         let base = serverURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -2103,8 +2091,6 @@ struct ContentView: View {
             return
         }
 
-        activeTask?.cancel()
-
         processing = true
         progress = 0
         stage = "Uploading"
@@ -2116,6 +2102,9 @@ struct ContentView: View {
         let selectedFrameRate = selectedFPS
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
+        activeJobID = ""
+        activeJobBase = base
+        activeJobToken = token
         let selectedHdrMode = hdrEnabled ? "on" : "off"
         let selectedVividMode = vividEnabled ? "on" : "off"
         let selectedDenoiseMode = denoiseEnabled ? "on" : "off"
@@ -2123,6 +2112,12 @@ struct ContentView: View {
         activeTask = Task { @MainActor in
 
             defer {
+                // Every terminal path releases the session; the next export starts fresh.
+                activeUploadID = ""
+                activeJobID = ""
+                activeJobBase = ""
+                activeJobToken = ""
+                activeTask = nil
                 processing = false
             }
 
@@ -2146,6 +2141,7 @@ struct ContentView: View {
                             ? Int(Double(sent) / Double(total) * 20.0)
                             : 0
                         Task { @MainActor in
+                            guard processing, activeUploadID == uploadID else { return }
                             progress = max(progress, min(20, percent))
                             stage = "Uploading"
                         }
@@ -2156,8 +2152,7 @@ struct ContentView: View {
                 stage = "Loading job"
                 activeUploadID = ""
                 outputs = NaiseResultFiles(jobID: job, preferred: preferred)
-                lastJobID = job
-                lastJobBase = base
+                activeJobID = job
 
                 uploadCompleted = true
 
@@ -2206,16 +2201,10 @@ struct ContentView: View {
 
                     failure = "Upload could not be confirmed: \(error.localizedDescription). The server may already have received the video."
 
-                } else if lastJobID.isEmpty {
-
-                    stage = "Failed"
-                    failure = error.localizedDescription
-
                 } else {
 
-                    stage = "Interrupted"
-
-                    failure = "\(error.localizedDescription). Reconnect to the existing job from Settings."
+                    stage = "Failed"
+                    failure = "\(error.localizedDescription). Start a new export."
                 }
             }
         }
@@ -2297,7 +2286,7 @@ struct ContentView: View {
                 let overallProgress = 20 + Int(Double(serverProgress) * 0.79)
                 progress = max(progress, min(99, overallProgress))
 
-                guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+                guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
 
                 // Older servers publish both download routes at the top-level ready state.
                 // Try the outputs independently, even if one has a transient transfer failure.
@@ -2321,15 +2310,12 @@ struct ContentView: View {
                 case "processing":
                     stage = status.whatsapp_state == "processing" ? "Preparing WhatsApp copy" : status.stage ?? "Processing"
                 case "ready":
-                    // Keep the job identity until at least one output is safely downloaded.
-                    // Otherwise a transient/invalid download would make reconnect impossible.
+                    // Validate the downloaded output before completing the active session.
                     guard outputs.selected != nil else {
                         throw NSError(domain: "Naise+", code: 422, userInfo: [
-                            NSLocalizedDescriptionKey: outputs.errors[.master] ?? "No valid video was downloaded. Reconnect to retry the download."
+                            NSLocalizedDescriptionKey: outputs.errors[.master] ?? "No valid video was downloaded."
                         ])
                     }
-                    lastJobID = ""
-                    lastJobBase = ""
                     progress = 100
                     stage = status.whatsapp_fallback == true
                         ? "WhatsApp SDR compatibility copy"
@@ -2340,8 +2326,6 @@ struct ContentView: View {
                     stage = "Cancelling…"
 
                 case "cancelled":
-                    lastJobID = ""
-                    lastJobBase = ""
                     activeUploadID = ""
                     stage = "Cancelled"
                     progress = 0
@@ -2349,8 +2333,6 @@ struct ContentView: View {
 
                 case "failed":
 
-                    lastJobID = ""
-                    lastJobBase = ""
 
                     stage = "Failed"
 
@@ -2387,8 +2369,6 @@ struct ContentView: View {
                 if nsError.domain == "Naise+" &&
                     [404, 410].contains(nsError.code) {
 
-                    lastJobID = ""
-                    lastJobBase = ""
 
                     throw NSError(
                         domain: "Naise+",
@@ -2413,7 +2393,7 @@ struct ContentView: View {
                     2 * (1 << (retries - 1))
                 )
 
-                stage = "Reconnecting (\(retries)/5)"
+                stage = "Retrying connection (\(retries)/5)"
 
                 try await Task.sleep(
                     for: .seconds(delay)
@@ -2441,89 +2421,17 @@ struct ContentView: View {
             downloaded = url
             let file = try await NaiseLocalOutput.inspect(url, job: job, variant: variant)
             try Task.checkCancellation()
-            guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+            guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
             let firstOutput = outputs.selected == nil
             outputs.accept(file)
             if firstOutput { page = 2 }
         } catch {
             if let downloaded { try? FileManager.default.removeItem(at: downloaded) }
             try Task.checkCancellation()
-            guard lastJobID == job, outputs.jobID == job else { throw CancellationError() }
+            guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
             let code = (error as NSError).code
             if isRetryableNetworkError(error) || [401, 403].contains(code) { throw error }
             outputs.failed(variant, message: error.localizedDescription)
-        }
-    }
-
-    @MainActor
-    private func forgetSavedJob() {
-        guard !processing else {
-            failure = "Cancel the running job first."
-            return
-        }
-        lastJobID = ""
-        lastJobBase = ""
-        activeUploadID = ""
-        progress = 0
-        stage = "Ready"
-    }
-
-    @MainActor
-    private func resumeJobIfNeeded() async {
-
-        guard !lastJobID.isEmpty,
-              !lastJobBase.isEmpty,
-              !processing else {
-
-            return
-        }
-
-        let job = lastJobID
-
-        let base = lastJobBase
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let currentBase = serverURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let token = serverToken
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        func normalized(_ s: String) -> String {
-            var x = s.lowercased()
-            while x.hasSuffix("/") { x.removeLast() }
-            return x
-        }
-
-        guard normalized(base) == normalized(currentBase) else {
-
-            failure = "The saved job belongs to a different server URL. Restore the original server URL to reconnect, or open Settings and tap Forget saved job."
-
-            return
-        }
-
-        guard !token.isEmpty else {
-
-            failure = "Enter your API key before reconnecting."
-
-            return
-        }
-
-        if outputs.jobID != job {
-            outputs = NaiseResultFiles(jobID: job, preferred: platform == "WhatsApp" ? .whatsapp : .master)
-            clip = NaiseClipInfo()
-        }
-        processing = true
-        stage = "Reconnecting"
-        page = outputs.selected == nil ? 1 : 2
-        activeTask = Task { @MainActor in
-            defer { processing = false }
-            do {
-                try await poll(job: job, base: base, token: token)
-            } catch {
-                stage = lastJobID.isEmpty ? "Failed" : "Interrupted"
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
         }
     }
 
