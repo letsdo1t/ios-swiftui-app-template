@@ -1832,6 +1832,12 @@ struct ContentView: View {
                     Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
                     if !lastJobID.isEmpty { Text("Last job: \(lastJobID)").font(.caption2).textSelection(.enabled) }
                     Button("Reconnect to last job") { settings = false; Task { await resumeJobIfNeeded() } }
+                    if !lastJobID.isEmpty {
+                        Button("Forget saved job", role: .destructive) { forgetSavedJob() }
+                        Text("Use this if the server URL changed and the old job can't be reached. It only removes the saved reconnect info on this phone; nothing is deleted on the server.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }.navigationTitle("Naise+ Settings").toolbar {
                 Button("Done") {
@@ -2035,7 +2041,7 @@ struct ContentView: View {
         guard let inputURL, !processing, !isSavingToPhotos else { return }
 
         guard lastJobID.isEmpty else {
-            failure = "An existing job is waiting. Reconnect from Settings first."
+            failure = "An existing job is waiting. Open Settings to reconnect, or tap Forget saved job if it is no longer needed."
             settings = true
             return
         }
@@ -2450,6 +2456,19 @@ struct ContentView: View {
     }
 
     @MainActor
+    private func forgetSavedJob() {
+        guard !processing else {
+            failure = "Cancel the running job first."
+            return
+        }
+        lastJobID = ""
+        lastJobBase = ""
+        activeUploadID = ""
+        progress = 0
+        stage = "Ready"
+    }
+
+    @MainActor
     private func resumeJobIfNeeded() async {
 
         guard !lastJobID.isEmpty,
@@ -2470,9 +2489,15 @@ struct ContentView: View {
         let token = serverToken
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard base == currentBase else {
+        func normalized(_ s: String) -> String {
+            var x = s.lowercased()
+            while x.hasSuffix("/") { x.removeLast() }
+            return x
+        }
 
-            failure = "The saved job belongs to a different server URL. Restore the original server URL before reconnecting."
+        guard normalized(base) == normalized(currentBase) else {
+
+            failure = "The saved job belongs to a different server URL. Restore the original server URL to reconnect, or open Settings and tap Forget saved job."
 
             return
         }
