@@ -166,13 +166,27 @@ struct NaiseLocalEditorView: View {
                             .frame(width: min(340, geo.size.width * 0.47))
                     }
                 } else {
-                    preview.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .layoutPriority(1).allowsHitTesting(!exporting)
-                    toolbar
-                    ScrollView { controls }
-                        .scrollIndicators(.hidden)
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: tool == .music ? 300 : tool == .text ? 215 : 130)
+                    // Size the video and tool panel from the space actually left
+                    // below the header (including when the keyboard is visible).
+                    // A flexible preview must never consume the controls' height.
+                    GeometryReader { space in
+                        let available = max(0, space.size.height - 81) // 61 pt toolbar + two 10 pt gaps
+                        let previewFloor = min(editingText ? CGFloat(92) : CGFloat(140), available * 0.38)
+                        let panelHeight = min(preferredPanelHeight, max(0, available - previewFloor))
+                        let previewHeight = max(0, available - panelHeight)
+                        VStack(spacing: 10) {
+                            preview
+                                .frame(height: previewHeight)
+                                .allowsHitTesting(!exporting)
+                            toolbar.frame(height: 61)
+                            ScrollView { controls }
+                                .scrollIndicators(.visible)
+                                .scrollBounceBehavior(.basedOnSize)
+                                .scrollDismissesKeyboard(.interactively)
+                                .frame(height: panelHeight)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
                 if exporting {
                     ProgressView(value: progress).tint(ink)
@@ -213,6 +227,14 @@ struct NaiseLocalEditorView: View {
         .confirmationDialog("Discard these edits?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard edits", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
+        }
+    }
+
+    private var preferredPanelHeight: CGFloat {
+        switch tool {
+        case .text: return 220
+        case .music: return mix.songURL != nil ? 315 : (importing ? 112 : 76)
+        case .audio: return 132
         }
     }
 
@@ -264,6 +286,15 @@ struct NaiseLocalEditorView: View {
                                 overlay.radians = (startRotation ?? overlay.radians) + angle.radians
                             }.onEnded { _ in startRotation = nil })
                             .accessibilityLabel("Move, resize or rotate text")
+                    } else if tool == .text && !editingText {
+                        Button { editingText = true } label: {
+                            Label("Add text", systemImage: "textformat")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 15).padding(.vertical, 9)
+                                .background(.black.opacity(0.55), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }.frame(width: width, height: height).clipped()
                 if !ready { ProgressView().tint(.white) }
@@ -294,8 +325,12 @@ struct NaiseLocalEditorView: View {
         HStack(spacing: 0) {
             ForEach(NaiseEditorTool.allCases) { item in
                 Button {
-                    editingText = false
-                    tool = item
+                    if item == .text && tool == .text {
+                        editingText = true
+                    } else {
+                        editingText = false
+                        tool = item
+                    }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: item.symbol).font(.system(size: 21, weight: .medium))
