@@ -516,7 +516,7 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
-    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
@@ -526,6 +526,21 @@ private enum NaiseAPI {
         }
         let totalBytes = size.int64Value
         let chunkBytes = 8 * 1024 * 1024
+        // Only check capabilities when a new, non-default option is requested.
+        // This prevents older backends from silently ignoring the new controls.
+        if sharpenMode == "on" || interframeMode == "off" {
+            var healthRequest = try request("health", base: base, token: token)
+            healthRequest.timeoutInterval = 15
+            let (healthData, healthResponse) = try await session.data(for: healthRequest)
+            try validated(healthResponse, data: healthData, expected: 200)
+            let capabilities = try JSONSerialization.jsonObject(with: healthData) as? [String: Any]
+            let sharpenModes = capabilities?["sharpen_modes"] as? [String] ?? []
+            let interframeModes = capabilities?["interframe_modes"] as? [String] ?? []
+            guard sharpenModes.contains(sharpenMode), interframeModes.contains(interframeMode) else {
+                throw NSError(domain: "Naise+", code: 409,
+                              userInfo: [NSLocalizedDescriptionKey: "Update and restart the Naise+ backend to use the new Enhancement options."])
+            }
+        }
         try await reserveUpload(id: uploadID, totalBytes: totalBytes, base: base, token: token)
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
@@ -563,6 +578,8 @@ private enum NaiseAPI {
         field("hdr_mode", hdrMode)
         field("vivid_mode", vividMode)
         field("denoise_mode", denoiseMode)
+        field("sharpen_mode", sharpenMode)
+        field("interframe_mode", interframeMode)
         field("platform", platform)
         body.append(Data("--\(boundary)--\r\n".utf8))
         var processRequest = try request("process", base: base, token: token, method: "POST")
@@ -714,6 +731,8 @@ struct ContentView: View {
     @State private var denoiseEnabled = false
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
+    @State private var sharpenEnabled = false
+    @State private var smartInterframeEnabled = true
     @State private var page = 0
     @State private var processing = false
     @State private var progress = 0
@@ -1229,13 +1248,13 @@ struct ContentView: View {
         .frame(height: 44)
     }
 
-    private func enhanceTile(_ title: String, _ subtitle: String, _ symbol: String, _ isOn: Binding<Bool>) -> some View {
+    private func enhanceTile(_ title: String, _ subtitle: String, _ symbol: String, _ isOn: Binding<Bool>, onLabel: String = "ON") -> some View {
         let on = isOn.wrappedValue
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return Button { isOn.wrappedValue.toggle() } label: {
             VStack(spacing: 4) {
                 HStack {
-                    Text(on ? "ON" : "OFF").font(.system(size: 11, weight: .bold)).tracking(0.5)
+                    Text(on ? onLabel : "OFF").font(.system(size: 11, weight: .bold)).tracking(0.5)
                     Spacer(minLength: 0)
                     NaiseMiniToggle(isOn: on, theme: theme)
                 }
@@ -1304,6 +1323,10 @@ struct ContentView: View {
                         enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
                         enhanceTile("HDR", "Wider range", "sun.max", $hdrEnabled)
                         enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
+                    }
+                    HStack(spacing: 10) {
+                        enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
+                        enhanceTile("AI Smart Interframe", "AI when needed", "film", $smartInterframeEnabled, onLabel: "AUTO")
                     }
                 }
                 .padding(.horizontal, 12)
@@ -2108,6 +2131,8 @@ struct ContentView: View {
         let selectedHdrMode = hdrEnabled ? "on" : "off"
         let selectedVividMode = vividEnabled ? "on" : "off"
         let selectedDenoiseMode = denoiseEnabled ? "on" : "off"
+        let selectedSharpenMode = sharpenEnabled ? "on" : "off"
+        let selectedInterframeMode = smartInterframeEnabled ? "auto" : "off"
 
         activeTask = Task { @MainActor in
 
@@ -2133,6 +2158,8 @@ struct ContentView: View {
                     hdrMode: selectedHdrMode,
                     vividMode: selectedVividMode,
                     denoiseMode: selectedDenoiseMode,
+                    sharpenMode: selectedSharpenMode,
+                    interframeMode: selectedInterframeMode,
                     platform: platform,
                     base: base,
                     token: token,
