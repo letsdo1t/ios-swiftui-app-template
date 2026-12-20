@@ -1,13 +1,12 @@
 name: Unit Tests (Simulator)
 
-# Runs the unit tests on an iOS Simulator. Dispatch + pull-request only, to
-# conserve free macOS minutes — the IPA build is the routine job on main.
+# Runs unit tests on an iOS Simulator for supported branches and dispatch.
 # Reads the scheme name from project.yml's `name:` field.
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, integrate-import-fix-20261212]
+    branches: [main, integrate-import-fix-20261212, editor-only-build]
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -57,11 +56,11 @@ jobs:
         id: sim
         run: |
           set -euo pipefail
-          # First available iPhone simulator on the runner.
-          NAME=$(xcrun simctl list devices available | grep -Eo 'iPhone [0-9]+( Pro)?( Max)?' | head -1)
-          if [ -z "$NAME" ]; then NAME="iPhone 16"; fi
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "Using simulator: $NAME"
+          # Resolve a real available iPhone UDID rather than a partial model name.
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json, sys; d=json.load(sys.stdin)["devices"]; print(next((x["udid"] for k in sorted(d, reverse=True) for x in d[k] if x.get("isAvailable") and x["name"].startswith("iPhone")), ""))')
+          if [ -z "$UDID" ]; then echo "::error::No available iPhone simulator"; exit 1; fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $UDID"
 
       - name: Run tests
         env:
@@ -71,5 +70,6 @@ jobs:
           xcodebuild test \
             -project "${SCHEME}.xcodeproj" \
             -scheme "$SCHEME" \
-            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO

@@ -153,4 +153,39 @@ final class NaisePlusTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
         }
     }
+
+    func testBackgroundDownloadRejectsTruncatedOrPartialBody() {
+        let complete = NaiseBackgroundDownloads.completeBody(status:contentRange:contentLength:size:)
+        XCTAssertTrue(complete(200, nil, "100", 100))
+        XCTAssertTrue(complete(200, nil, nil, 100))
+        XCTAssertFalse(complete(200, nil, "100", 10))
+        XCTAssertFalse(complete(200, nil, nil, 0))
+        XCTAssertTrue(complete(206, "bytes 20-99/100", "80", 100))
+        XCTAssertFalse(complete(206, "bytes 20-99/100", "80", 80))
+        XCTAssertFalse(complete(206, "bytes 100-101/100", nil, 100))
+        XCTAssertFalse(complete(401, nil, nil, 100))
+    }
+
+    func testTemporaryOwnershipRejectsUserFilesAndUnrelatedCache() {
+        let directory = FileManager.default.temporaryDirectory
+        XCTAssertTrue(NaiseTemporaryFiles.owns(directory.appendingPathComponent("NaiseBG-example.mp4")))
+        XCTAssertTrue(NaiseTemporaryFiles.owns(directory.appendingPathComponent("NaisePicker_example.mov")))
+        XCTAssertFalse(NaiseTemporaryFiles.owns(directory.appendingPathComponent("unrelated.mov")))
+        XCTAssertFalse(NaiseTemporaryFiles.owns(URL(fileURLWithPath: "/private/example/NaiseBG-example.mp4")))
+    }
+
+    func testResultTracksOriginalAndEditedURLsForScopedCleanup() {
+        var results = NaiseResultFiles(jobID: "job", preferred: .master)
+        let master = file(.master)
+        results.accept(master)
+        results.accept(file(.whatsapp))
+        let edited = NaiseLocalOutput(jobID: "job", variant: .master,
+                                     url: URL(fileURLWithPath: "/fixture/edit.mp4"), width: 2160, height: 3840,
+                                     frameRate: 60, bytes: 123, color: "SDR")
+        XCTAssertTrue(results.acceptEdited(edited, replacing: master))
+        XCTAssertEqual(results.localURLs, Set([master.url, file(.whatsapp).url, edited.url]))
+        XCTAssertEqual(results.selected?.url, edited.url)
+        results.selectOriginal(.master)
+        XCTAssertEqual(results.selected?.url, master.url)
+    }
 }

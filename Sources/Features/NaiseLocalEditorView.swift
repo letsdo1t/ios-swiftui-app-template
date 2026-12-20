@@ -692,11 +692,12 @@ struct NaiseLocalEditorView: View {
             ready = true
             if resume && !exporting { player.play() }
         } catch is CancellationError {} catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
+            if !Task.isCancelled { ready = false; player.pause(); errorMessage = error.localizedDescription }
         }
     }
 
     @MainActor private func importSong(_ result: Result<[URL], Error>) async {
+        guard !importing, !exporting else { return }
         importing = true
         defer { importing = false }
         var temp: URL?
@@ -708,7 +709,9 @@ struct NaiseLocalEditorView: View {
                 .appendingPathComponent("naise-song-\(UUID().uuidString)")
                 .appendingPathExtension(picked.pathExtension.isEmpty ? "m4a" : picked.pathExtension)
             temp = url
-            try FileManager.default.copyItem(at: picked, to: url)
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.copyItem(at: picked, to: url)
+            }.value
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
                 throw naiseEditorError("The selected file has no audio track.")
@@ -740,7 +743,7 @@ struct NaiseLocalEditorView: View {
     }
 
     @MainActor private func export() async {
-        guard !exporting, changed else { return }
+        guard !exporting, !importing, ready, changed else { return }
         exporting = true
         player.pause()
         progress = 0.08
@@ -793,12 +796,15 @@ private enum NaiseLocalVideoExporter {
               let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192) else { return [] }
         let count = 100
         var peaks = [Float](repeating: 0, count: count)
-        while file.framePosition < file.length {
-            let position = file.framePosition
-            do { try file.read(into: buffer) } catch { return [] }
-            guard buffer.frameLength > 0, let samples = buffer.floatChannelData else { break }
+        // A bounded set of samples provides a preview without decoding an entire long song.
+        for bucket in 0..<count {
+            let start = AVAudioFramePosition(Double(file.length) * Double(bucket) / Double(count))
+            file.framePosition = min(start, file.length - 1)
+            let remaining = file.length - file.framePosition
+            do { try file.read(into: buffer, frameCount: AVAudioFrameCount(min(Int64(2048), remaining))) }
+            catch { return [] }
+            guard buffer.frameLength > 0, let samples = buffer.floatChannelData else { continue }
             for frame in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
-                let bucket = min(count - 1, Int(Double(position + Int64(frame)) / Double(file.length) * Double(count)))
                 for channel in 0..<Int(buffer.format.channelCount) {
                     peaks[bucket] = max(peaks[bucket], abs(samples[channel][frame]))
                 }

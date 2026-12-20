@@ -178,7 +178,7 @@ struct NaiseLocalOutput {
         let asset = AVURLAsset(url: url)
         let invalid = NSError(domain: "Naise+", code: 422,
                               userInfo: [NSLocalizedDescriptionKey: "Downloaded video is invalid."])
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw invalid }
+        guard isReadableVideoFile(url), let track = try await asset.loadTracks(withMediaType: .video).first else { throw invalid }
         let duration = try await asset.load(.duration)
         let natural = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
@@ -186,17 +186,48 @@ struct NaiseLocalOutput {
         let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
         guard duration.seconds.isFinite, duration.seconds > 0,
               display.width.isFinite, display.height.isFinite,
-              display.width >= 1, display.height >= 1, let bytes, bytes.int64Value > 0 else { throw invalid }
+              display.width >= 1, display.height >= 1, display.width <= 16384, display.height <= 16384,
+              let bytes, bytes.int64Value > 0 else { throw invalid }
         let descriptions = try? await track.load(.formatDescriptions)
         let evidence = descriptions?.map { ColorEvidence($0) } ?? []
-        let rate = try? await track.load(.nominalFrameRate)
+        let rate = try await track.load(.nominalFrameRate)
+        guard rate.isFinite, rate > 0 else { throw invalid }
         return Self(jobID: job, variant: variant, url: url, width: Int(display.width.rounded()),
-                    height: Int(display.height.rounded()), frameRate: Double(rate ?? 0),
+                    height: Int(display.height.rounded()), frameRate: Double(rate),
                     bytes: bytes.int64Value, color: colorLabel(evidence))
     }
 }
 
 // A single selection drives the file row, all metadata and all three file actions.
+enum NaiseTemporaryFiles {
+    private static let prefixes = ["NaiseOriginal_", "NaisePicker_", "NaiseBG-", "naise-edited-", "naise-mixed-", "naise-song-"]
+
+    static func owns(_ url: URL, directory: URL = FileManager.default.temporaryDirectory) -> Bool {
+        guard url.isFileURL else { return false }
+        let checked = url.standardizedFileURL
+        return checked.deletingLastPathComponent().path == directory.standardizedFileURL.path &&
+            prefixes.contains { checked.lastPathComponent.hasPrefix($0) }
+    }
+
+    @discardableResult static func remove(_ url: URL) -> Int64 {
+        guard owns(url),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              (attributes[.type] as? FileAttributeType) == .typeRegular else { return 0 }
+        let bytes = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        do { try FileManager.default.removeItem(at: url); return bytes }
+        catch { return 0 }
+    }
+
+    static func clear(excluding protected: Set<URL>) -> Int64 {
+        let dir = FileManager.default.temporaryDirectory
+        let retained = Set(protected.map { $0.standardizedFileURL.path })
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.reduce(Int64(0)) { bytes, url in
+            bytes + (retained.contains(url.standardizedFileURL.path) ? 0 : remove(url))
+        }
+    }
+}
+
 struct NaiseResultFiles {
     let jobID: String
     private(set) var preferred: NaiseVariant
@@ -210,6 +241,8 @@ struct NaiseResultFiles {
         self.jobID = jobID
         self.preferred = preferred
     }
+
+    var localURLs: Set<URL> { Set(files.values.map(\.url) + editedFiles.values.map(\.url)) }
 
     var selected: NaiseLocalOutput? {
         guard let original = files[preferred] ?? files[.master] ?? files[.whatsapp] else { return nil }
@@ -543,6 +576,28 @@ private enum NaiseAPI {
             throw NSError(domain: "Naise+", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server \(http.statusCode): \(detail)"])
         }
     }
+    static func transient(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+                    .cannotFindHost, .dnsLookupFailed, .resourceUnavailable].contains(urlError.code)
+        }
+        let ns = error as NSError
+        return ns.domain == "Naise+" && [408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524].contains(ns.code)
+    }
+
+    static func retryTransient<T>(attempts: Int = 4, _ work: () async throws -> T) async throws -> T {
+        for attempt in 0..<max(1, attempts) {
+            try Task.checkCancellation()
+            do { return try await work() }
+            catch {
+                try Task.checkCancellation()
+                guard attempt + 1 < attempts, transient(error) else { throw error }
+                try await Task.sleep(for: .seconds(1 << attempt))
+            }
+        }
+        throw URLError(.unknown)
+    }
+
     static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, includeWhatsApp: Bool, allowHDRFallback: Bool, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
@@ -556,15 +611,21 @@ private enum NaiseAPI {
         // Manual choices and scoped background downloads require the updated server.
         var healthRequest = try request("health", base: base, token: token)
         healthRequest.timeoutInterval = 15
-        let (healthData, healthResponse) = try await session.data(for: healthRequest)
-        try validated(healthResponse, data: healthData, expected: 200)
+        let healthData = try await retryTransient {
+            let (data, response) = try await session.data(for: healthRequest)
+            try validated(response, data: data, expected: 200)
+            return data
+        }
         let capabilities = try JSONSerialization.jsonObject(with: healthData) as? [String: Any]
         guard capabilities?["manual_export_v1"] as? Bool == true,
               capabilities?["background_download_v1"] as? Bool == true else {
             throw NSError(domain: "Naise+", code: 409,
                           userInfo: [NSLocalizedDescriptionKey: "Install and restart the Manual Control backend update first."])
         }
-        try await reserveUpload(id: uploadID, totalBytes: totalBytes, base: base, token: token)
+        let safeFinalizeRetry = capabilities?["idempotent_upload_v1"] as? Bool == true
+        try await retryTransient(attempts: safeFinalizeRetry ? 4 : 1) {
+            try await reserveUpload(id: uploadID, totalBytes: totalBytes, base: base, token: token)
+        }
         let input = try FileHandle(forReadingFrom: video)
         defer { try? input.close() }
         var sentBefore: Int64 = 0
@@ -579,8 +640,11 @@ private enum NaiseAPI {
             let progressDelegate = NaiseUploadProgressDelegate { sent, _ in
                 onProgress(min(totalBytes, sentAtChunkStart + sent), totalBytes)
             }
-            let (chunkResponse, chunkHTTP) = try await session.upload(for: chunkRequest, from: chunk, delegate: progressDelegate)
-            try validated(chunkHTTP, data: chunkResponse, expected: 200)
+            try await retryTransient {
+                // Server accepts an identical retransmission of the same chunk index.
+                let (chunkResponse, chunkHTTP) = try await session.upload(for: chunkRequest, from: chunk, delegate: progressDelegate)
+                try validated(chunkHTTP, data: chunkResponse, expected: 200)
+            }
             sentBefore += Int64(chunk.count)
             onProgress(sentBefore, totalBytes)
             chunkIndex += 1
@@ -611,9 +675,11 @@ private enum NaiseAPI {
         processRequest.timeoutInterval = 1800
         processRequest.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         processRequest.setValue(uploadID, forHTTPHeaderField: "X-Upload-ID")
-        let (data, response) = try await session.upload(for: processRequest, from: body)
-        try validated(response, data: data, expected: 202)
-        return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
+        return try await retryTransient(attempts: safeFinalizeRetry ? 4 : 1) {
+            let (data, response) = try await session.upload(for: processRequest, from: body)
+            try validated(response, data: data, expected: 202)
+            return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
+        }
     }
     static func clearCache(base: String, token: String) async throws -> String {
         let req = try request("cache/clear", base: base, token: token, method: "POST")
@@ -626,7 +692,7 @@ private enum NaiseAPI {
 
     static func reserveUpload(id: String, totalBytes: Int64, base: String, token: String) async throws {
         var req = try request("uploads/\(id)", base: base, token: token, method: "POST")
-        guard var components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false) else {
+        guard let url = req.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw NSError(domain: "Naise+", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid upload reservation URL."])
         }
         components.queryItems = [URLQueryItem(name: "total_bytes", value: String(totalBytes))]
@@ -634,16 +700,25 @@ private enum NaiseAPI {
         let (data, response) = try await session.data(for: req)
         try validated(response, data: data, expected: 200)
     }
-    static func cancelUpload(id: String, base: String, token: String) async {
-        guard let req = try? request("uploads/\(id)", base: base, token: token, method: "DELETE") else { return }
-        _ = try? await session.data(for: req)
+    private static func cancel(_ path: String, base: String, token: String) async -> Bool {
+        guard var req = try? request(path, base: base, token: token, method: "DELETE") else { return false }
+        req.timeoutInterval = 8
+        do {
+            let (_, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return false }
+            return http.statusCode == 200 || http.statusCode == 404 || http.statusCode == 410
+        } catch { return false }
     }
-    static func cancelJob(id: String, base: String, token: String) async {
-        guard let req = try? request("jobs/\(id)", base: base, token: token, method: "DELETE") else { return }
-        _ = try? await session.data(for: req)
+    @discardableResult static func cancelUpload(id: String, base: String, token: String) async -> Bool {
+        await cancel("uploads/\(id)", base: base, token: token)
+    }
+    @discardableResult static func cancelJob(id: String, base: String, token: String) async -> Bool {
+        await cancel("jobs/\(id)", base: base, token: token)
     }
     static func status(job: String, base: String, token: String) async throws -> NaiseJobStatus {
-        let (data, response) = try await session.data(for: request("jobs/\(job)", base: base, token: token))
+        var req = try request("jobs/\(job)", base: base, token: token)
+        req.timeoutInterval = 20
+        let (data, response) = try await session.data(for: req)
         try validated(response, data: data, expected: 200)
         return try JSONDecoder().decode(NaiseJobStatus.self, from: data)
     }
@@ -651,14 +726,27 @@ private enum NaiseAPI {
 
     @MainActor
     private static func backgroundVideo(job: String, variant: String, base: String, token: String) async throws -> URL {
-        let ticketRequest = try request("jobs/\(job)/download-ticket/\(variant)", base: base, token: token)
-        let (data, response) = try await session.data(for: ticketRequest)
-        try validated(response, data: data, expected: 200)
-        let ticket = try JSONDecoder().decode(DownloadTicket.self, from: data).ticket
-        var transfer = try request("jobs/\(job)/background-download/\(variant)", base: base, token: token)
-        transfer.setValue(nil, forHTTPHeaderField: "X-API-Key")
-        transfer.setValue("Bearer \(ticket)", forHTTPHeaderField: "Authorization")
-        let local = try await NaiseBackgroundDownloads.shared.download(transfer)
+        func freshRequest() async throws -> URLRequest {
+            var ticketRequest = try request("jobs/\(job)/download-ticket/\(variant)", base: base, token: token)
+            ticketRequest.timeoutInterval = 20
+            let (data, response) = try await session.data(for: ticketRequest)
+            try validated(response, data: data, expected: 200)
+            let ticket = try JSONDecoder().decode(DownloadTicket.self, from: data).ticket
+            var transfer = try request("jobs/\(job)/background-download/\(variant)", base: base, token: token)
+            transfer.setValue(nil, forHTTPHeaderField: "X-API-Key")
+            transfer.setValue("Bearer \(ticket)", forHTTPHeaderField: "Authorization")
+            return transfer
+        }
+        let transferRequest = try await freshRequest()
+        let local: URL
+        do { local = try await NaiseBackgroundDownloads.shared.download(transferRequest) }
+        catch {
+            let ns = error as NSError
+            guard ns.domain == "Naise+", ns.code == 401 else { throw error }
+            try Task.checkCancellation()
+            let renewed = try await freshRequest()
+            local = try await NaiseBackgroundDownloads.shared.download(renewed)
+        }
         var accepted = false
         defer { if !accepted { try? FileManager.default.removeItem(at: local) } }
         try Task.checkCancellation()
@@ -695,10 +783,13 @@ struct ContentView: View {
     @State private var serverToken = ""
     // Only track the current processing session in memory. Never restore an old job.
     @State private var activeJobID = ""
+    @State private var activeExportID = ""
     @State private var activeJobBase = ""
     @State private var activeJobToken = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @State private var showVideoPicker = false
+    @State private var importingVideo = false
+    @State private var cancellingExport = false
     @State private var inputURL: URL?
     @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
@@ -821,7 +912,10 @@ struct ContentView: View {
             NaiseLocalEditorView(request: request) { edited in
                 // The original server download remains available; all Result actions
                 // switch to the exact inspected edited file only after a successful export.
-                outputs.acceptEdited(edited, replacing: request.source)
+                let previous = outputs.editedFiles[edited.variant]?.url
+                let accepted = outputs.acceptEdited(edited, replacing: request.source)
+                if accepted, let previous, previous != edited.url { NaiseTemporaryFiles.remove(previous) }
+                return accepted
             }
         }
         .fullScreenCover(isPresented: $showFullscreen, onDismiss: {
@@ -1122,7 +1216,7 @@ struct ContentView: View {
                 VStack(spacing: 10) {
                     NaiseOrb(theme: theme, size: inputURL == nil ? 112 : 88)
                         .padding(.vertical, 8)
-                    Text(inputURL == nil ? "Import a video" : "Video ready")
+                    Text(importingVideo ? "Importing video…" : (inputURL == nil ? "Import a video" : "Video ready"))
                         .font(.system(size: 24, weight: .bold)).tracking(-0.7)
                     Text(inputURL == nil
                          ? "Reduce noise, boost clarity and export for your platform."
@@ -1139,7 +1233,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(NaisePressStyle())
                     .naiseShine(Capsule(), active: !(processing || isSavingToPhotos))
-                    .disabled(processing || isSavingToPhotos)
+                    .disabled(processing || isSavingToPhotos || importingVideo || clearingCache)
                     .padding(.top, 4)
                     if inputURL == nil {
                         Text("MP4 · MOV · UP TO 4K")
@@ -1397,24 +1491,11 @@ struct ContentView: View {
             if processing {
                 VStack(spacing: 10) {
                     exportProgressButton
-                    glassButton("Cancel Processing", symbol: "xmark.circle") {
-                        let job = activeJobID
-                        let upload = activeUploadID
-                        let base = activeJobBase
-                        let token = activeJobToken
-                        let taskToCancel = activeTask
-                        stage = "Cancelling…"
-                        Task {
-                            // Notify the backend before cancelling the local task.
-                            // Otherwise the GPU worker can continue after the UI says cancelled.
-                            if !job.isEmpty {
-                                await NaiseAPI.cancelJob(id: job, base: base, token: token)
-                                taskToCancel?.cancel()
-                            } else if !upload.isEmpty {
-                                await NaiseAPI.cancelUpload(id: upload, base: base, token: token)
-                                taskToCancel?.cancel()
-                            }
-                        }
+                    glassButton(cancellingExport ? "Cancelling…" : "Cancel Processing", symbol: "xmark.circle") {
+                        cancelCurrentExport()
+                    }.disabled(cancellingExport)
+                    if !activeUploadID.isEmpty {
+                        Text("Keep NAISE+ open until upload finishes.").font(.caption).foregroundStyle(secondary)
                     }
                 }
             } else {
@@ -1433,6 +1514,24 @@ struct ContentView: View {
             }
         }
         .naiseReveal(revealed, 4)
+    }
+
+    @MainActor private func cancelCurrentExport() {
+        guard processing, !cancellingExport else { return }
+        cancellingExport = true
+        let job = activeJobID, upload = activeUploadID, exportID = activeExportID
+        let base = activeJobBase, token = activeJobToken
+        let taskToCancel = activeTask
+        stage = "Cancelling…"
+        Task {
+            let confirmed: Bool
+            if !job.isEmpty { confirmed = await NaiseAPI.cancelJob(id: job, base: base, token: token) }
+            else if !upload.isEmpty { confirmed = await NaiseAPI.cancelUpload(id: upload, base: base, token: token) }
+            else { confirmed = true }
+            let stillCurrent = !exportID.isEmpty && activeExportID == exportID
+            taskToCancel?.cancel()
+            if !confirmed, stillCurrent { failure = "Cancellation could not be confirmed. The server job may still be processing." }
+        }
     }
 
     private var exportProgressButton: some View {
@@ -1629,7 +1728,10 @@ struct ContentView: View {
 
     private func openFullscreen(_ file: NaiseLocalOutput) {
         guard validateResultAction(file) else { return }
-        if player == nil { player = AVPlayer(url: file.url) }
+        if (player?.currentItem?.asset as? AVURLAsset)?.url != file.url {
+            player?.pause()
+            player = AVPlayer(url: file.url)
+        }
         showFullscreen = true
     }
 
@@ -1701,6 +1803,14 @@ struct ContentView: View {
 
         return VStack(spacing: 10) {
             header("Result").naiseReveal(revealed, 0)
+            if processing {
+                HStack {
+                    Text("\(stage) · \(progress)%").font(.caption).foregroundStyle(secondary)
+                    Spacer()
+                    Button { cancelCurrentExport() } label: { Text(cancellingExport ? "Cancelling…" : "Cancel") }
+                        .font(.caption.weight(.semibold)).disabled(cancellingExport)
+                }
+            }
             if wide {
                 HStack(alignment: .top, spacing: 10) {
                     resultPreview(file)
@@ -1770,7 +1880,7 @@ struct ContentView: View {
                     .font(.system(size: 11.5)).foregroundStyle(secondary)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 if let file {
-                    Text(file.variant == .whatsapp && whatsappSDRFallback ? "SDR · HDR fallback (allowed)" : file.color)
+                    Text(file.variant == .whatsapp && whatsappSDRFallback && file.color == "SDR" ? "SDR · HDR fallback (allowed)" : file.color)
                         .font(.system(size: 10.5)).foregroundStyle(secondary)
                         .lineLimit(1)
                 }
@@ -1946,7 +2056,7 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .disabled(clearingCache || processing || isSavingToPhotos)
+                    .disabled(clearingCache || processing || isSavingToPhotos || importingVideo)
                     .confirmationDialog(
                         "Clear temporary cache?",
                         isPresented: $confirmingClearCache,
@@ -1984,15 +2094,18 @@ struct ContentView: View {
     }
     @MainActor
     private func clearTemporaryCache() async {
-        guard !clearingCache else { return }
+        guard !clearingCache, !processing, !importingVideo, !isSavingToPhotos, editorRequest == nil, shareItem == nil else { return }
         clearingCache = true
         defer { clearingCache = false }
 
+        let protected = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
+        let localBytes = await Task.detached(priority: .utility) { NaiseTemporaryFiles.clear(excluding: protected) }.value
+        let local = "Device cache: \(ByteCountFormatter.string(fromByteCount: localBytes, countStyle: .file)) released. Current video kept."
         do {
             let message = try await NaiseAPI.clearCache(base: serverURL, token: serverToken)
-            failure = message
+            failure = message + "\n" + local
         } catch {
-            failure = "Could not clear cache: \(error.localizedDescription)"
+            failure = local + "\nCould not clear server cache: \(error.localizedDescription)"
         }
     }
 
@@ -2074,7 +2187,9 @@ struct ContentView: View {
     }
 
     @MainActor private func importVideo(_ result: PHPickerResult?) async {
-        guard !isSavingToPhotos, !processing, let result else { return }
+        guard !isSavingToPhotos, !processing, !importingVideo, !clearingCache, let result else { return }
+        importingVideo = true
+        defer { importingVideo = false }
         var importedURL: URL?
 
         do {
@@ -2102,6 +2217,12 @@ struct ContentView: View {
             let rotated = CGRect(origin: .zero, size: natural).applying(transform)
             let duration = try await asset.load(.duration)
             let durationSeconds = CMTimeGetSeconds(duration)
+            guard durationSeconds.isFinite, durationSeconds > 0,
+                  rotated.width.isFinite, rotated.height.isFinite,
+                  abs(rotated.width) >= 1, abs(rotated.height) >= 1,
+                  abs(rotated.width) <= 16384, abs(rotated.height) <= 16384 else {
+                throw NSError(domain: "Naise+", code: 422, userInfo: [NSLocalizedDescriptionKey: "Invalid video dimensions or duration."])
+            }
             let metadata = try await NaiseClipInfo.readMetadata(asset: asset, track: track)
             // Match the source track's declared frame rate, as shown by Photos.
             // Counting decoded samples divided by rounded asset duration can
@@ -2161,9 +2282,12 @@ struct ContentView: View {
             includeWhatsAppCopy = false
             allowHDRFallback = false
             whatsappSDRFallback = false
+            let obsolete = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
+            player?.pause()
+            player = nil
             outputs = NaiseResultFiles()
             inputURL = url
-            player = nil
+            for old in obsolete where old != url { NaiseTemporaryFiles.remove(old) }
             progress = 0
             stage = "Ready"
             page = 1
@@ -2176,7 +2300,7 @@ struct ContentView: View {
     @MainActor
     private func beginProcessing() {
 
-        guard let inputURL, !processing, !isSavingToPhotos else { return }
+        guard let inputURL, !processing, !isSavingToPhotos, !importingVideo, !clearingCache else { return }
 
         let base = serverURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2242,8 +2366,12 @@ struct ContentView: View {
         processing = true
         progress = 0
         stage = "Uploading"
-        outputs = NaiseResultFiles()
+        cancellingExport = false
+        let obsolete = outputs.localURLs
+        player?.pause()
         player = nil
+        outputs = NaiseResultFiles()
+        for old in obsolete { NaiseTemporaryFiles.remove(old) }
         // Always start on Master. The user selects the optional optimized copy.
         let preferred: NaiseVariant = .master
         let selectedPlatform = platform
@@ -2256,6 +2384,7 @@ struct ContentView: View {
         let selectedFrameRate = selectedFPS
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
+        activeExportID = uploadID
         activeJobID = ""
         activeJobBase = base
         activeJobToken = token
@@ -2271,10 +2400,12 @@ struct ContentView: View {
                 // Every terminal path releases the session; the next export starts fresh.
                 activeUploadID = ""
                 activeJobID = ""
+                activeExportID = ""
                 activeJobBase = ""
                 activeJobToken = ""
                 activeTask = nil
                 processing = false
+                cancellingExport = false
                 NaiseProcessingGrace.shared.end()
             }
 
@@ -2372,36 +2503,7 @@ struct ContentView: View {
         }
     }
 
-    private func isRetryableNetworkError(
-        _ error: Error
-    ) -> Bool {
-
-        if let networkError = error as? URLError {
-
-            switch networkError.code {
-
-            case .timedOut,
-                 .networkConnectionLost,
-                 .notConnectedToInternet,
-                 .cannotConnectToHost,
-                 .cannotFindHost,
-                 .dnsLookupFailed:
-
-                return true
-
-            default:
-
-                return false
-            }
-        }
-
-        let nsError = error as NSError
-
-        return nsError.domain == "Naise+" &&
-            [408, 429, 500, 502, 503, 504,
-             520, 521, 522, 523, 524]
-            .contains(nsError.code)
-    }
+    private func isRetryableNetworkError(_ error: Error) -> Bool { NaiseAPI.transient(error) }
 
     @MainActor
     private func poll(
@@ -2454,7 +2556,8 @@ struct ContentView: View {
                 // Older servers publish both download routes at the top-level ready state.
                 // Try the outputs independently, even if one has a transient transfer failure.
                 var transferError: Error?
-                if status.isReady(.master) {
+                if status.isReady(.master) && outputs.files[.master] == nil && outputs.errors[.master] == nil {
+                    stage = "Downloading Master"
                     do { try await fetchOutput(.master, job: job, base: base, token: token) }
                     catch { transferError = error }
                 }
@@ -2463,7 +2566,8 @@ struct ContentView: View {
                     whatsappSDRFallback = status.whatsapp_fallback == true
                     if status.whatsapp_state == "failed" {
                         outputs.failed(.whatsapp, message: "Optimization unavailable. Master kept.")
-                    } else if status.isReady(.whatsapp) {
+                    } else if status.isReady(.whatsapp) && outputs.files[.whatsapp] == nil && outputs.errors[.whatsapp] == nil {
+                        stage = "Downloading WhatsApp copy"
                         do { try await fetchOutput(.whatsapp, job: job, base: base, token: token) }
                         catch { transferError = error }
                     }
@@ -2552,7 +2656,7 @@ struct ContentView: View {
                 // iOS may suspend the polling coroutine while another app is open.
                 // A background network interruption must not discard the current job.
                 if isRetryableNetworkError(error) && UIApplication.shared.applicationState != .active {
-                    while UIApplication.shared.applicationState != .active {
+                    while UIApplication.shared.applicationState != .active && clock.now < deadline {
                         try Task.checkCancellation()
                         try await Task.sleep(for: .seconds(1))
                     }
@@ -2560,20 +2664,10 @@ struct ContentView: View {
                     stage = "Checking active job"
                     continue
                 }
-                guard isRetryableNetworkError(error),
-                      retries < 5 else {
-
-                    throw error
-                }
-
-                retries += 1
-
-                let delay = min(
-                    30,
-                    2 * (1 << (retries - 1))
-                )
-
-                stage = "Retrying connection (\(retries)/5)"
+                guard isRetryableNetworkError(error) else { throw error }
+                retries = min(retries + 1, 5)
+                let delay = min(30, 2 * (1 << (retries - 1)))
+                stage = "Reconnecting · current export"
 
                 try await Task.sleep(
                     for: .seconds(delay)

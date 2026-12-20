@@ -85,6 +85,22 @@ final class NaiseBackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unc
         _ = session
     }
 
+    static func completeBody(status: Int, contentRange: String?, contentLength: String?, size: Int64) -> Bool {
+        guard size > 0 else { return false }
+        if status == 200 {
+            guard let contentLength else { return true }
+            guard let length = Int64(contentLength), length > 0 else { return false }
+            return length == size
+        }
+        guard status == 206, let contentRange, contentRange.hasPrefix("bytes ") else { return false }
+        let parts = contentRange.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let total = Int64(parts[1]), total == size else { return false }
+        let range = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard range.count == 2, let first = Int64(range[0]), let last = Int64(range[1]),
+              first >= 0, last >= first, last < total else { return false }
+        return true
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
         lock.lock()
@@ -94,19 +110,16 @@ final class NaiseBackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unc
             guard let response = downloadTask.response as? HTTPURLResponse else {
                 throw URLError(.badServerResponse)
             }
-            // Resumed HTTP transfers may finish with 206. Accept only if the
-            // OS-delivered file contains the entire resource, not just a range.
-            let isCompleteRange: Bool = {
-                guard response.statusCode == 206,
-                      let value = response.value(forHTTPHeaderField: "Content-Range"),
-                      let total = Int64(value.split(separator: "/").last ?? ""),
-                      let attributes = try? FileManager.default.attributesOfItem(atPath: location.path),
-                      let size = attributes[.size] as? NSNumber else { return false }
-                return total > 0 && size.int64Value == total
-            }()
-            guard response.statusCode == 200 || isCompleteRange else {
+            let attributes = try FileManager.default.attributesOfItem(atPath: location.path)
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+            let length = (encoding == nil || encoding == "identity") ? response.value(forHTTPHeaderField: "Content-Length") : nil
+            guard Self.completeBody(status: response.statusCode,
+                                    contentRange: response.value(forHTTPHeaderField: "Content-Range"),
+                                    contentLength: length, size: size) else {
+                if [200, 206].contains(response.statusCode) { throw URLError(.networkConnectionLost) }
                 throw NSError(domain: "Naise+", code: response.statusCode, userInfo: [
-                    NSLocalizedDescriptionKey: "Download server returned \(response.statusCode)."
+                    NSLocalizedDescriptionKey: "Download incomplete or server returned \(response.statusCode)."
                 ])
             }
             // Background URLSession can follow redirects. Use only a scoped
