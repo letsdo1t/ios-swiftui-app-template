@@ -54,7 +54,7 @@ private struct NaisePickedVideo: Transferable {
         } importing: { received in
             let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
             let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+                .appendingPathComponent("NaisePicker_\(UUID().uuidString)").appendingPathExtension(ext)
             try FileManager.default.copyItem(at: received.file, to: dest)
             return NaisePickedVideo(url: dest)
         }
@@ -172,6 +172,11 @@ struct NaiseLocalOutput {
 
     static func displayBounds(size: CGSize, transform: CGAffineTransform) -> CGRect {
         CGRect(origin: .zero, size: size).applying(transform).standardized
+    }
+
+    static func exportSizeAllowed(_ bytes: Int64, platform: String, variant: NaiseVariant) -> Bool {
+        guard bytes > 0 else { return false }
+        return (platform == "WhatsApp" || variant == .whatsapp) ? bytes <= 32_000_000 : true
     }
 
     static func inspect(_ url: URL, job: String, variant: NaiseVariant) async throws -> Self {
@@ -621,6 +626,14 @@ private enum NaiseAPI {
               capabilities?["background_download_v1"] as? Bool == true else {
             throw NSError(domain: "Naise+", code: 409,
                           userInfo: [NSLocalizedDescriptionKey: "Install and restart the Manual Control backend update first."])
+        }
+        if capabilities?["authentication"] as? Bool == false {
+            throw NSError(domain: "Naise+", code: 503,
+                          userInfo: [NSLocalizedDescriptionKey: "Backend API authentication is not configured."])
+        }
+        if capabilities?["gpu_recovery_required"] as? Bool == true || capabilities?["ai"] as? Bool == false {
+            throw NSError(domain: "Naise+", code: 503,
+                          userInfo: [NSLocalizedDescriptionKey: "The backend GPU or video engine is not ready. No video was uploaded."])
         }
         let safeFinalizeRetry = capabilities?["idempotent_upload_v1"] as? Bool == true
         try await retryTransient(attempts: safeFinalizeRetry ? 4 : 1) {
@@ -2694,6 +2707,10 @@ struct ContentView: View {
             }
             downloaded = url
             let file = try await NaiseLocalOutput.inspect(url, job: job, variant: variant)
+            guard NaiseLocalOutput.exportSizeAllowed(file.bytes, platform: resultPlatform, variant: variant) else {
+                throw NSError(domain: "Naise+", code: 422,
+                              userInfo: [NSLocalizedDescriptionKey: "WhatsApp export exceeds the 32 MB limit."])
+            }
             try Task.checkCancellation()
             guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
             let firstOutput = outputs.selected == nil

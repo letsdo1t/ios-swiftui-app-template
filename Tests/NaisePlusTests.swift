@@ -163,7 +163,18 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertTrue(complete(206, "bytes 20-99/100", "80", 100))
         XCTAssertFalse(complete(206, "bytes 20-99/100", "80", 80))
         XCTAssertFalse(complete(206, "bytes 100-101/100", nil, 100))
+        XCTAssertFalse(complete(206, "bytes 20-80/100", "61", 100))
+        XCTAssertFalse(complete(206, "bytes 20-99/100", "79", 100))
+        XCTAssertTrue(complete(206, "bytes 0-99/100", nil, 100))
         XCTAssertFalse(complete(401, nil, nil, 100))
+    }
+
+    func testWhatsAppSizeLimitAppliesToMasterAndCopyOnly() {
+        XCTAssertTrue(NaiseLocalOutput.exportSizeAllowed(32_000_000, platform: "WhatsApp", variant: .master))
+        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "WhatsApp", variant: .master))
+        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "WhatsApp", variant: .whatsapp))
+        XCTAssertTrue(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "TikTok", variant: .master))
+        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(0, platform: "Instagram", variant: .master))
     }
 
     func testTemporaryOwnershipRejectsUserFilesAndUnrelatedCache() {

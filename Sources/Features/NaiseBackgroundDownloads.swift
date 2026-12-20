@@ -97,7 +97,10 @@ final class NaiseBackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unc
         guard parts.count == 2, let total = Int64(parts[1]), total == size else { return false }
         let range = parts[0].split(separator: "-", omittingEmptySubsequences: false)
         guard range.count == 2, let first = Int64(range[0]), let last = Int64(range[1]),
-              first >= 0, last >= first, last < total else { return false }
+              first >= 0, last >= first, last == total - 1 else { return false }
+        if let contentLength {
+            guard let length = Int64(contentLength), length == last - first + 1 else { return false }
+        }
         return true
     }
 
