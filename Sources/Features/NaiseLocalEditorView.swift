@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import Combine
 
 enum NaiseEditorTool: String, CaseIterable, Identifiable {
     case text = "Text", music = "Music", audio = "Audio"
@@ -142,6 +143,8 @@ struct NaiseLocalEditorView: View {
     @State private var startScale: Double?
     @State private var startRotation: Double?
     @FocusState private var editingText: Bool
+    @State private var keyboardFrame = CGRect.null
+    @State private var unobscuredTextSize = CGSize.zero
 
     init(request: NaiseEditorRequest, onApply: @escaping (NaiseLocalOutput) -> Bool) {
         self.request = request
@@ -157,52 +160,51 @@ struct NaiseLocalEditorView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let wide = geo.size.width > 600 && geo.size.width > geo.size.height
-            VStack(spacing: 10) {
-                header
-                if wide {
-                    HStack(alignment: .top, spacing: 12) {
-                        preview.frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(!exporting)
-                        if !typingOnVideo {
+            if tool == .text {
+                immersiveTextEditor
+            } else {
+                let wide = geo.size.width > 600 && geo.size.width > geo.size.height
+                VStack(spacing: 10) {
+                    header
+                    if wide {
+                        HStack(alignment: .top, spacing: 12) {
+                            preview().frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(!exporting)
                             ScrollView { VStack(spacing: 12) { toolbar; controls } }
                                 .frame(width: min(340, geo.size.width * 0.47))
                         }
-                    }
-                } else {
-                    // Size the video and tool panel from the space actually left
-                    // below the header (including when the keyboard is visible).
-                    // A flexible preview must never consume the controls' height.
-                    GeometryReader { space in
-                        let available = max(0, space.size.height - 81) // 61 pt toolbar + two 10 pt gaps
-                        let previewFloor = min(CGFloat(140), available * 0.38)
-                        let panelHeight = min(preferredPanelHeight, max(0, available - previewFloor))
-                        // In text entry mode reserve the entire remaining safe area
-                        // for the canvas. The keyboard is already reflected in space.
-                        // Keep preview at the same structural location so focus survives.
-                        let previewHeight = typingOnVideo
-                            ? max(0, space.size.height)
-                            : max(0, available - panelHeight)
-                        VStack(spacing: 10) {
-                            preview
-                                .frame(height: previewHeight)
-                                .allowsHitTesting(!exporting)
-                            if !typingOnVideo {
+                    } else {
+                        GeometryReader { space in
+                            let available = max(0, space.size.height - 81)
+                            let previewFloor = min(CGFloat(140), available * 0.38)
+                            let panelHeight = min(preferredPanelHeight, max(0, available - previewFloor))
+                            VStack(spacing: 10) {
+                                preview()
+                                    .frame(height: max(0, available - panelHeight))
+                                    .allowsHitTesting(!exporting)
                                 toolbar.frame(height: 61)
                                 ScrollView { controls }
                                     .scrollIndicators(.visible)
                                     .scrollBounceBehavior(.basedOnSize)
                                     .frame(height: panelHeight)
                             }
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
                     }
+                    if exporting { exportStatus }
                 }
-                if exporting {
-                    ProgressView(value: progress).tint(ink)
-                    Text("Creating edited video…").font(.caption).foregroundStyle(.secondary)
-                }
+                .padding(12)
             }
-            .padding(12)
+        }
+        // Let the system keyboard cover the full-size text canvas instead of
+        // reducing its proposed layout height. Music/Audio retain their own layout.
+        .ignoresSafeArea(.keyboard, edges: tool == .text ? .bottom : [])
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            if let value = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
+                keyboardFrame = value.cgRectValue
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardFrame = .null
         }
         .background {
             LinearGradient(colors: scheme == .dark ? [Color(white: 0.16), .black] : [Color(white: 0.92), .white],
@@ -239,6 +241,121 @@ struct NaiseLocalEditorView: View {
         }
     }
 
+    private var exportStatus: some View {
+        VStack(spacing: 5) {
+            ProgressView(value: progress).tint(ink)
+            Text("Creating edited video…").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func keyboardOverlap(in frame: CGRect) -> CGFloat {
+        guard typingOnVideo, !keyboardFrame.isNull,
+              keyboardFrame.intersects(frame) else { return 0 }
+        return max(0, min(frame.height, frame.maxY - keyboardFrame.minY))
+    }
+
+    private var immersiveTextEditor: some View {
+        GeometryReader { space in
+            // Also retain the last keyboard-free canvas height as a fallback
+            // for hosting controllers that still report a reduced proposal.
+            let sameWidth = abs(unobscuredTextSize.width - space.size.width) < 2
+            let fullHeight = typingOnVideo && sameWidth
+                ? max(space.size.height, unobscuredTextSize.height)
+                : space.size.height
+            let canvasSize = CGSize(width: space.size.width, height: max(1, fullHeight))
+            let frame = CGRect(origin: space.frame(in: .global).origin, size: canvasSize)
+            let obstruction = keyboardOverlap(in: frame)
+            ZStack {
+                preview(showPlaybackControls: false)
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .allowsHitTesting(!exporting)
+                VStack(spacing: 8) {
+                    header
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 13)
+                        .background(.black.opacity(0.52), in: Capsule())
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                    Spacer(minLength: 0)
+                    if typingOnVideo {
+                        // The compact type controls sit ABOVE the keyboard, not
+                        // in a layout panel that pushes the underlying video up.
+                        if obstruction > 0 && canvasSize.height - obstruction >= 148 {
+                            typingStyleBar
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, obstruction + 4)
+                        }
+                    } else {
+                        if canvasSize.width > 600 {
+                            HStack {
+                                Spacer(minLength: 0)
+                                ScrollView { textCanvasControls }
+                                    .scrollBounceBehavior(.basedOnSize)
+                                    .frame(width: min(320, canvasSize.width * 0.47),
+                                           height: min(245, max(100, canvasSize.height - 76)))
+                            }
+                            .padding(.trailing, 12)
+                            .padding(.bottom, 8)
+                        } else {
+                            textCanvasControls
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 8)
+                        }
+                    }
+                }
+                .frame(width: canvasSize.width, height: canvasSize.height)
+            }
+            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
+            .onChange(of: space.size, initial: true) { _, size in
+                if !typingOnVideo && size.width > 1 && size.height > 1 {
+                    unobscuredTextSize = size
+                }
+            }
+        }
+    }
+
+    private var textCanvasControls: some View {
+        VStack(spacing: 6) {
+            playbackBar
+            toolbar
+            controls
+            if exporting { exportStatus }
+        }
+    }
+
+    private var typingStyleBar: some View {
+        HStack(spacing: 5) {
+            ForEach(NaiseEditorFont.allCases, id: \.self) { font in
+                Button(font.rawValue) { overlay.font = font }
+                    .font(.system(size: 12, weight: .medium, design: font == .classic ? .serif : font == .mono ? .monospaced : .default))
+                    .foregroundStyle(overlay.font == font ? Color.black : Color.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+                    .background(overlay.font == font ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                    .buttonStyle(.plain)
+            }
+            Menu {
+                ForEach(NaiseEditorColor.allCases, id: \.self) { color in
+                    Button(color.rawValue.capitalized) { overlay.color = color }
+                }
+            } label: {
+                Circle().fill(Color(uiColor: overlay.color.uiColor))
+                    .frame(width: 22, height: 22)
+                    .overlay { Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1) }
+                    .frame(width: 38, height: 38)
+            }
+            .accessibilityLabel("Text color")
+            Button { overlay.background.toggle() } label: {
+                Image(systemName: overlay.background ? "square.fill" : "square")
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 38)
+            }
+            .accessibilityLabel("Text background")
+        }
+        .padding(5)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 15))
+    }
+
     private var preferredPanelHeight: CGFloat {
         switch tool {
         case .text: return 182
@@ -271,11 +388,17 @@ struct NaiseLocalEditorView: View {
         .frame(height: 42)
     }
 
-    private var preview: some View {
+    private func preview(showPlaybackControls: Bool = true) -> some View {
         GeometryReader { geo in
             let width = max(1, min(geo.size.width, geo.size.height * ratio))
             let height = width / max(0.01, ratio)
             let size = CGSize(width: width, height: height)
+            let videoTop = geo.frame(in: .global).minY + (geo.size.height - height) / 2
+            // Clip only the on-screen input to the visible upper portion while
+            // typing. Do not move the normalized text used for video export.
+            let visibleTextBottom = typingOnVideo && !keyboardFrame.isNull
+                ? max(0, min(height, keyboardFrame.minY - videoTop - 54))
+                : height
             ZStack {
                 Color.black
                 ZStack {
@@ -315,33 +438,37 @@ struct NaiseLocalEditorView: View {
                     if tool == .text {
                         // This field stays mounted while entering and leaving focus.
                         // It is positioned within the fitted video, not below it.
-                        canvasTextField(size: size)
+                        canvasTextField(size: size, visibleBottom: visibleTextBottom)
                     }
                 }.frame(width: width, height: height).clipped()
                 if !ready { ProgressView().tint(.white) }
-                if !typingOnVideo {
-                    HStack(spacing: 8) {
-                        Button { togglePlayback() } label: {
-                            Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 28, height: 32)
-                        }.accessibilityLabel(playing ? "Pause" : "Play")
-                        Text(clock(position)).font(.caption2.monospacedDigit())
-                        Slider(value: $position, in: 0...max(0.01, duration), onEditingChanged: { active in
-                            scrubbing = active
-                            if !active { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
-                        })
-                        Text(clock(duration)).font(.caption2.monospacedDigit())
-                    }
-                    .tint(.white)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(.black.opacity(0.65), in: Capsule())
-                    .padding(8)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .disabled(!ready || exporting)
+                if showPlaybackControls && !typingOnVideo {
+                    playbackBar
+                        .padding(8)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }
+    }
+
+    private var playbackBar: some View {
+        HStack(spacing: 8) {
+            Button { togglePlayback() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 28, height: 32)
+            }.accessibilityLabel(playing ? "Pause" : "Play")
+            Text(clock(position)).font(.caption2.monospacedDigit())
+            Slider(value: $position, in: 0...max(0.01, duration), onEditingChanged: { active in
+                scrubbing = active
+                if !active { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
+            })
+            Text(clock(duration)).font(.caption2.monospacedDigit())
+        }
+        .tint(.white)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(.black.opacity(0.65), in: Capsule())
+        .disabled(!ready || exporting)
     }
 
     private func beginTyping() {
@@ -358,11 +485,17 @@ struct NaiseLocalEditorView: View {
         }
     }
 
-    private func canvasTextField(size: CGSize) -> some View {
+    private func canvasTextField(size: CGSize, visibleBottom: CGFloat) -> some View {
         // Slightly magnify tiny type while the keyboard is visible for legibility.
         // Actual size and normalized position remain unchanged for the raster/export.
         let pointSize = max(CGFloat(14), min(size.width, size.height) * CGFloat(overlay.scale))
         let alignment: TextAlignment = overlay.alignment == 0 ? .leading : overlay.alignment == 2 ? .trailing : .center
+        let naturalY = size.height * CGFloat(overlay.y)
+        let room = min(size.height, max(0, visibleBottom))
+        let margin = min(room / 2, max(24, pointSize * 1.6))
+        let liveY = typingOnVideo && room < size.height
+            ? max(margin, min(naturalY, room - margin))
+            : naturalY
         return TextField("Type here", text: $overlay.value, prompt: Text("Type here").foregroundColor(.white.opacity(0.85)), axis: .vertical)
             .focused($editingText)
             .font(canvasFont(size: pointSize))
@@ -375,7 +508,7 @@ struct NaiseLocalEditorView: View {
             .background(overlay.background ? Color.black.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
             .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             .rotationEffect(.radians(overlay.radians))
-            .position(x: size.width * CGFloat(overlay.x), y: size.height * CGFloat(overlay.y))
+            .position(x: size.width * CGFloat(overlay.x), y: liveY)
             .opacity(typingOnVideo ? 1 : 0)
             .allowsHitTesting(typingOnVideo)
             .accessibilityHidden(!typingOnVideo)
