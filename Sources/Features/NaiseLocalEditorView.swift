@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
+import CoreTransferable
 import UniformTypeIdentifiers
 import UIKit
 import Combine
@@ -114,6 +116,82 @@ private func naiseEditorError(_ message: String) -> NSError {
     NSError(domain: "NaiseLocalEditor", code: 710, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
+// The Photos picker grants access only to the chosen video. Keep its temporary
+// representation alive until extraction finishes; never send it to the server.
+private final class NaiseAudioSourceVideo: Transferable, Sendable {
+    let url: URL
+
+    private init(url: URL) { self.url = url }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { item in
+            SentTransferredFile(item.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("NaisePicker_\(UUID().uuidString)")
+                .appendingPathExtension(ext)
+            do {
+                try FileManager.default.copyItem(at: received.file, to: copy)
+                return NaiseAudioSourceVideo(url: copy)
+            } catch {
+                try? FileManager.default.removeItem(at: copy)
+                throw error
+            }
+        }
+    }
+}
+
+// Reusable by the editor and regression tests. Only an audio track is placed in
+// this composition, so the chosen video's pictures cannot enter the result.
+enum NaiseVideoAudioExtractor {
+    @MainActor static func extract(from source: URL, to output: URL) async throws -> Double {
+        guard source.standardizedFileURL != output.standardizedFileURL,
+              !FileManager.default.fileExists(atPath: output.path) else {
+            throw naiseEditorError("Choose a new temporary audio output.")
+        }
+        let asset = AVURLAsset(url: source)
+        guard let audio = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw naiseEditorError("The selected video has no audio track.")
+        }
+        let range = try await audio.load(.timeRange)
+        guard range.duration.seconds.isFinite, range.duration.seconds > 0 else {
+            throw naiseEditorError("The selected video has no playable audio.")
+        }
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(withMediaType: .audio,
+                                                      preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw naiseEditorError("Cannot prepare audio from this video.")
+        }
+        try track.insertTimeRange(range, of: audio, at: .zero)
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A),
+              exporter.supportedFileTypes.contains(.m4a) else {
+            throw naiseEditorError("Cannot extract audio from this video.")
+        }
+        exporter.metadata = []
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: output) } }
+        try Task.checkCancellation()
+        try await NaiseLocalVideoExporter.run(exporter, url: output, fileType: .m4a) { _ in }
+        try Task.checkCancellation()
+
+        let extracted = AVURLAsset(url: output)
+        let audioTracks = try await extracted.loadTracks(withMediaType: .audio)
+        let videoTracks = try await extracted.loadTracks(withMediaType: .video)
+        guard videoTracks.isEmpty, let extractedTrack = audioTracks.first else {
+            throw naiseEditorError("The extracted file is not audio-only.")
+        }
+        let duration = try await extractedTrack.load(.timeRange).duration.seconds
+        guard duration.isFinite, duration > 0 else {
+            throw naiseEditorError("The extracted audio is empty.")
+        }
+        completed = true
+        return duration
+    }
+}
+
 struct NaiseLocalEditorView: View {
     let request: NaiseEditorRequest
     let onApply: (NaiseLocalOutput) -> Bool
@@ -125,6 +203,8 @@ struct NaiseLocalEditorView: View {
     @State private var mix = NaiseEditorMix()
     @State private var player = AVPlayer()
     @State private var showingAudioPicker = false
+    @State private var audioVideoSelection: PhotosPickerItem?
+    @State private var importingVideoAudio = false
     @State private var songName = ""
     @State private var importedSongs: Set<URL> = []
     @State private var songDuration = 0.0
@@ -231,6 +311,15 @@ struct NaiseLocalEditorView: View {
         }
         .fileImporter(isPresented: $showingAudioPicker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
             Task { await importSong(result) }
+        }
+        .onChange(of: audioVideoSelection) { _, selected in
+            guard let selected else { return }
+            // Clearing the selection also permits choosing the same video again.
+            audioVideoSelection = nil
+            guard !importing, !exporting else { return }
+            importing = true
+            importingVideoAudio = true
+            Task { await importVideoSong(selected) }
         }
         .alert("Editor", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) { errorMessage = nil }
@@ -359,7 +448,7 @@ struct NaiseLocalEditorView: View {
     private var preferredPanelHeight: CGFloat {
         switch tool {
         case .text: return 182
-        case .music: return mix.songURL != nil ? 315 : (importing ? 112 : 76)
+        case .music: return mix.songURL != nil ? 365 : (importing ? 162 : 126)
         case .audio: return 132
         }
     }
@@ -590,7 +679,8 @@ struct NaiseLocalEditorView: View {
                         Image(systemName: "plus")
                     }.padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain)
-                if importing { ProgressView("Loading song…") }
+                videoAudioPicker
+                if importing { ProgressView(importingVideoAudio ? "Extracting audio…" : "Loading song…") }
                 if mix.songURL != nil {
                     waveformView
                     if maxSongStart > 0 {
@@ -614,6 +704,17 @@ struct NaiseLocalEditorView: View {
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .disabled(exporting || importing)
+    }
+
+    private var videoAudioPicker: some View {
+        PhotosPicker(selection: $audioVideoSelection, matching: .videos, preferredItemEncoding: .current) {
+            HStack {
+                Image(systemName: "film")
+                Text("Extract audio from video")
+                Spacer()
+                Image(systemName: "plus")
+            }.padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
     }
 
     private var waveformView: some View {
@@ -731,6 +832,41 @@ struct NaiseLocalEditorView: View {
         } catch {
             if let temp { try? FileManager.default.removeItem(at: temp) }
             if (error as NSError).code != NSUserCancelledError { errorMessage = error.localizedDescription }
+        }
+    }
+
+    @MainActor private func importVideoSong(_ selected: PhotosPickerItem) async {
+        defer {
+            importingVideoAudio = false
+            importing = false
+        }
+        var temp: URL?
+        do {
+            guard let video = try await selected.loadTransferable(type: NaiseAudioSourceVideo.self) else {
+                throw naiseEditorError("Photos could not provide the selected video.")
+            }
+            // Remove the temporary source video whether extraction succeeds or fails.
+            defer { try? FileManager.default.removeItem(at: video.url) }
+            let audioURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("naise-song-\(UUID().uuidString).m4a")
+            temp = audioURL
+            let extractedDuration = try await NaiseVideoAudioExtractor.extract(from: video.url, to: audioURL)
+            let samples = await Task.detached(priority: .utility) {
+                NaiseLocalVideoExporter.waveform(audioURL)
+            }.value
+            try Task.checkCancellation()
+            importedSongs.insert(audioURL)
+            songDuration = extractedDuration
+            songName = "Audio from video"
+            waveform = samples
+            mix.songStart = 0
+            mix.songURL = audioURL
+            temp = nil
+        } catch {
+            if let temp { try? FileManager.default.removeItem(at: temp) }
+            if !(error is CancellationError), (error as NSError).code != NSUserCancelledError {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
