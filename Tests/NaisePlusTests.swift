@@ -17,6 +17,17 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertNil(NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: .infinity))
     }
 
+    func testOriginalFPSRemainsSeparateFromExportChoice() {
+        var clip = NaiseClipInfo()
+        clip.fps = 59.90
+        XCTAssertEqual(clip.fps, 59.90)
+        XCTAssertEqual(clip.fpsLabel, 59.90.formatted(.number.precision(.fractionLength(2))) + " FPS")
+        clip.fps = 59.96
+        XCTAssertEqual(clip.fpsLabel, 59.96.formatted(.number.precision(.fractionLength(2))) + " FPS")
+        XCTAssertTrue(NaiseSocialPolicy.matchesFrameRate(60, selected: 60))
+        XCTAssertFalse(NaiseSocialPolicy.matchesFrameRate(clip.fps, selected: 60))
+    }
+
     private func file(_ variant: NaiseVariant, job: String = "job") -> NaiseLocalOutput {
         let master = variant == .master
         return NaiseLocalOutput(jobID: job, variant: variant,
@@ -169,12 +180,23 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertFalse(complete(401, nil, nil, 100))
     }
 
-    func testWhatsAppSizeLimitAppliesToMasterAndCopyOnly() {
-        XCTAssertTrue(NaiseLocalOutput.exportSizeAllowed(32_000_000, platform: "WhatsApp", variant: .master))
-        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "WhatsApp", variant: .master))
-        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "WhatsApp", variant: .whatsapp))
-        XCTAssertTrue(NaiseLocalOutput.exportSizeAllowed(32_000_001, platform: "TikTok", variant: .master))
-        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(0, platform: "Instagram", variant: .master))
+    func testPlatformCapsAndExactFPS() {
+        let expected: [String: Int64] = ["WhatsApp": 32_000_000, "Instagram": 100_000_000,
+            "Facebook": 100_000_000, "TikTok": 300_000_000, "Threads": 100_000_000]
+        XCTAssertEqual(NaiseSocialPolicy.maxBytes, expected)
+        XCTAssertEqual(Set(NaiseSocialPolicy.platforms), Set(expected.keys))
+        for (platform, limit) in expected {
+            XCTAssertTrue(NaiseLocalOutput.exportSizeAllowed(limit, platform: platform, variant: .master))
+            XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(limit + 1, platform: platform, variant: .master))
+            XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(0, platform: platform, variant: .master))
+        }
+        XCTAssertFalse(NaiseLocalOutput.exportSizeAllowed(1, platform: "YouTube", variant: .master))
+        XCTAssertTrue(NaiseSocialPolicy.matchesFrameRate(60, selected: 60))
+        XCTAssertTrue(NaiseSocialPolicy.matchesFrameRate(30, selected: 30))
+        for rate in [59.90, 59.94, 59.96, 59.0, 30.0, Double.nan] {
+            XCTAssertFalse(NaiseSocialPolicy.matchesFrameRate(rate, selected: 60))
+        }
+        XCTAssertFalse(NaiseSocialPolicy.matchesFrameRate(29.97, selected: 30))
     }
 
     func testTemporaryOwnershipRejectsUserFilesAndUnrelatedCache() {

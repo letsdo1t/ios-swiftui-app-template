@@ -894,7 +894,7 @@ struct NaiseLocalEditorView: View {
             let file = try await NaiseLocalOutput.inspect(url, job: request.source.jobID, variant: request.source.variant)
             guard request.source.frameRate > 0, file.frameRate > 0,
                   file.width == request.source.width, file.height == request.source.height,
-                  abs(file.frameRate - request.source.frameRate) <= 0.05 else {
+                  NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: Int(request.source.frameRate.rounded())) else {
                 throw naiseEditorError("Edited video did not preserve the original resolution or frame rate. Original kept.")
             }
             if request.source.color.contains("HDR"),
@@ -905,7 +905,7 @@ struct NaiseLocalEditorView: View {
                 throw naiseEditorError("Unexpected HDR conversion. Original kept.")
             }
             if let limit = request.maxBytes, file.bytes > limit {
-                throw naiseEditorError("Edited copy exceeds the WhatsApp 32 MB limit. Original kept. Try a shorter or smaller input.")
+                throw naiseEditorError("Edited video exceeds the selected platform size limit. Original kept. Try a shorter or smaller input.")
             }
             guard onApply(file) else { throw naiseEditorError("Result has changed. Original kept.") }
             temp = nil
@@ -1083,10 +1083,11 @@ private enum NaiseLocalVideoExporter {
             guard display.width > 0, display.height > 0 else { throw naiseEditorError("Invalid video size.") }
             let composition = AVMutableVideoComposition()
             composition.renderSize = display
-            let nativeFrame = try await sourceTrack.load(.minFrameDuration)
-            let fps = try await sourceTrack.load(.nominalFrameRate)
-            composition.frameDuration = nativeFrame.isValid && nativeFrame.seconds.isFinite && nativeFrame.seconds > 0
-                ? nativeFrame : CMTime(seconds: 1 / Double(max(1, fps)), preferredTimescale: 60000)
+            let rate = Int(source.frameRate.rounded())
+            guard NaiseSocialPolicy.matchesFrameRate(source.frameRate, selected: rate) else {
+                throw naiseEditorError("Source video does not have the selected 30 or 60 FPS frame rate.")
+            }
+            composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(rate))
             let instruction = AVMutableVideoCompositionInstruction()
             instruction.timeRange = CMTimeRange(start: .zero, duration: built.duration)
             let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: built.videoTrack)

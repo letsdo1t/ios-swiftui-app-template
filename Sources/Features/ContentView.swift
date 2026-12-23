@@ -79,8 +79,20 @@ struct NaiseJobStatus: Decodable {
     }
 }
 enum NaiseVariant: String, CaseIterable {
-    case master = "Master"
-    case whatsapp = "WhatsApp Optimized"
+    case master = "Optimized Video"
+    case whatsapp = "Compatibility Video"
+}
+
+enum NaiseSocialPolicy {
+    static let platforms = ["Instagram", "Threads", "TikTok", "Facebook", "WhatsApp"]
+    static let maxBytes: [String: Int64] = [
+        "Instagram": 100_000_000, "Threads": 100_000_000, "TikTok": 300_000_000,
+        "Facebook": 100_000_000, "WhatsApp": 32_000_000
+    ]
+
+    static func matchesFrameRate(_ measured: Double, selected: Int) -> Bool {
+        [30, 60].contains(selected) && measured.isFinite && abs(measured - Double(selected)) < 0.0005
+    }
 }
 
 struct NaiseLocalOutput {
@@ -176,7 +188,9 @@ struct NaiseLocalOutput {
 
     static func exportSizeAllowed(_ bytes: Int64, platform: String, variant: NaiseVariant) -> Bool {
         guard bytes > 0 else { return false }
-        return (platform == "WhatsApp" || variant == .whatsapp) ? bytes <= 32_000_000 : true
+        if variant == .whatsapp { return bytes <= 32_000_000 }
+        guard let limit = NaiseSocialPolicy.maxBytes[platform] else { return false }
+        return bytes <= limit
     }
 
     static func inspect(_ url: URL, job: String, variant: NaiseVariant) async throws -> Self {
@@ -309,7 +323,8 @@ struct NaiseClipInfo {
     }
     var fpsLabel: String {
         guard fps.isFinite, fps > 0 else { return "Unavailable" }
-        return fps.formatted(.number.precision(.fractionLength(0...3))) + " FPS"
+        let precision = fps.rounded() == fps ? 0 : 2
+        return fps.formatted(.number.precision(.fractionLength(precision))) + " FPS"
     }
     var label: String { "\(width)×\(height) · \(fpsLabel) · \(Int(duration.rounded()))s" }
 
@@ -603,7 +618,7 @@ private enum NaiseAPI {
         throw URLError(.unknown)
     }
 
-    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, includeWhatsApp: Bool, allowHDRFallback: Bool, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
@@ -626,6 +641,13 @@ private enum NaiseAPI {
               capabilities?["background_download_v1"] as? Bool == true else {
             throw NSError(domain: "Naise+", code: 409,
                           userInfo: [NSLocalizedDescriptionKey: "Install and restart the Manual Control backend update first."])
+        }
+        guard capabilities?["social_optimization_v2"] as? Bool == true,
+              let limits = capabilities?["social_max_bytes"] as? [String: NSNumber],
+              limits.count == NaiseSocialPolicy.maxBytes.count,
+              NaiseSocialPolicy.maxBytes.allSatisfy({ limits[$0.key]?.int64Value == $0.value }) else {
+            throw NSError(domain: "Naise+", code: 409,
+                          userInfo: [NSLocalizedDescriptionKey: "Install and restart the Social Optimization backend update first."])
         }
         if capabilities?["authentication"] as? Bool == false {
             throw NSError(domain: "Naise+", code: 503,
@@ -681,8 +703,8 @@ private enum NaiseAPI {
         field("sharpen_mode", sharpenMode)
         field("interframe_mode", interframeMode)
         field("platform", platform)
-        field("whatsapp_copy", includeWhatsApp ? "true" : "false")
-        field("allow_hdr_fallback", allowHDRFallback ? "true" : "false")
+        field("whatsapp_copy", "false")
+        field("allow_hdr_fallback", "false")
         body.append(Data("--\(boundary)--\r\n".utf8))
         var processRequest = try request("process", base: base, token: token, method: "POST")
         processRequest.timeoutInterval = 1800
@@ -808,10 +830,8 @@ struct ContentView: View {
     @State private var clip = NaiseClipInfo()
     @State private var importDiagnostic = ""
     @State private var platform = ""
-    @State private var includeWhatsAppCopy = false
-    @State private var allowHDRFallback = false
     @State private var resultPlatform = ""
-    @State private var whatsappSDRFallback = false
+    @State private var resultFPS = 0
     @State private var resolution = ""
     @State private var selectedFPS = 0
     @State private var activeUploadID = ""
@@ -1335,7 +1355,7 @@ struct ContentView: View {
         .layoutPriority(1)
     }
 
-    private let platformNames = ["Instagram", "Threads", "TikTok", "Facebook", "YouTube", "WhatsApp"]
+    private let platformNames = NaiseSocialPolicy.platforms
 
     private func platformTile(_ name: String) -> some View {
         let on = platform == name
@@ -1435,8 +1455,6 @@ struct ContentView: View {
                     Button {
                         if platform != name {
                             platform = name
-                            includeWhatsAppCopy = false
-                            allowHDRFallback = false
                         }
                     } label: { platformTile(name) }
                         .buttonStyle(NaisePressStyle())
@@ -1480,18 +1498,7 @@ struct ContentView: View {
                     enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
                     enhanceTile("AI Smart Interframe", "AI when enabled", "film", $smartInterframeEnabled)
                 }
-                if platform == "WhatsApp" {
-                    Toggle("Also create WhatsApp Optimized", isOn: $includeWhatsAppCopy)
-                        .font(.system(size: 13, weight: .medium))
-                        .disabled(processing)
-                    Text("Master follows selected quality. Optimized copy: up to Full HD • 59.94 FPS • 32 MB.")
-                        .font(.caption2).foregroundStyle(secondary)
-                    if includeWhatsAppCopy && hdrEnabled {
-                        Toggle("Allow SDR fallback if HDR fails", isOn: $allowHDRFallback)
-                            .font(.system(size: 13, weight: .medium))
-                            .disabled(processing)
-                    }
-                }
+
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
@@ -1578,16 +1585,8 @@ struct ContentView: View {
     private func statusCard(done: Bool, saved: Bool) -> some View {
         let title = saved ? "Video Saved Successfully" : done ? "Video Enhanced Successfully" : processing ? "Enhancing Your Video" : "No enhanced video yet"
         let subtitle: String
-        if let file = outputs.selected {
-            if file.variant == .master && outputs.errors[.whatsapp] != nil {
-                subtitle = "Master ready. WhatsApp copy unavailable."
-            } else if file.variant == .master && processing {
-                subtitle = "Master ready to save or share."
-            } else if file.variant == .whatsapp && stage == "WhatsApp SDR compatibility copy" {
-                subtitle = "HDR encoding unavailable. SDR compatibility copy ready."
-            } else {
-                subtitle = saved ? "Video saved to Photos." : "Video ready to save or share."
-            }
+        if outputs.selected != nil {
+            subtitle = saved ? "Video saved to Photos." : "Video ready to save or share."
         } else {
             subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
         }
@@ -1679,6 +1678,12 @@ struct ContentView: View {
 
     private func validateResultAction(_ file: NaiseLocalOutput) -> Bool {
         guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else { return false }
+        guard NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: resultFPS),
+              let size = try? FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? NSNumber,
+              NaiseLocalOutput.exportSizeAllowed(size.int64Value, platform: resultPlatform, variant: file.variant) else {
+            failure = "Video no longer meets the selected export settings."
+            return false
+        }
         outputs.select(file.variant)
         guard NaiseLocalOutput.isReadableVideoFile(file.url) else {
             failure = "This copy can’t be opened. Try again or choose another available output."
@@ -1714,25 +1719,7 @@ struct ContentView: View {
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(file == nil)
-                Menu {
-                    ForEach(NaiseVariant.allCases, id: \.self) { variant in
-                        Button {
-                            outputs.select(variant)
-                        } label: {
-                            if variant == file?.variant {
-                                Label(variant.rawValue, systemImage: "checkmark")
-                            } else {
-                                Text(variant.rawValue)
-                            }
-                        }.disabled(outputs.files[variant] == nil)
-                    }
-                } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(secondary)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Choose output")
-                .disabled(file == nil || isSavingToPhotos)
+
             }
             .padding(.horizontal, 10)
             .frame(height: 68)
@@ -1867,7 +1854,7 @@ struct ContentView: View {
                     Button {
                         guard let file, validateResultAction(file), !isSavingToPhotos else { return }
                         player?.pause()
-                        let limit: Int64? = resultPlatform == "WhatsApp" || file.variant == .whatsapp ? 32_000_000 : nil
+                        let limit = NaiseSocialPolicy.maxBytes[resultPlatform]
                         editorRequest = NaiseEditorRequest(source: file, tool: tool, maxBytes: limit)
                     } label: {
                         VStack(spacing: 4) {
@@ -1893,14 +1880,14 @@ struct ContentView: View {
                     .font(.system(size: 11.5)).foregroundStyle(secondary)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 if let file {
-                    Text(file.variant == .whatsapp && whatsappSDRFallback && file.color == "SDR" ? "SDR · HDR fallback (allowed)" : file.color)
+                    Text(file.color)
                         .font(.system(size: 10.5)).foregroundStyle(secondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
             Menu {
-                ForEach(NaiseVariant.allCases, id: \.self) { variant in
+                ForEach([NaiseVariant.master], id: \.self) { variant in
                     if let original = outputs.files[variant] {
                         Button { outputs.selectOriginal(variant) } label: {
                             if file?.url == original.url { Label(variant.rawValue, systemImage: "checkmark") }
@@ -2292,9 +2279,7 @@ struct ContentView: View {
             vividEnabled = false
             sharpenEnabled = false
             smartInterframeEnabled = false
-            includeWhatsAppCopy = false
-            allowHDRFallback = false
-            whatsappSDRFallback = false
+            resultFPS = 0
             let obsolete = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
             player?.pause()
             player = nil
@@ -2385,16 +2370,13 @@ struct ContentView: View {
         player = nil
         outputs = NaiseResultFiles()
         for old in obsolete { NaiseTemporaryFiles.remove(old) }
-        // Always start on Master. The user selects the optional optimized copy.
+        // The platform policy is always active; one final output only.
         let preferred: NaiseVariant = .master
         let selectedPlatform = platform
-        let selectedWhatsApp = platform == "WhatsApp" && includeWhatsAppCopy
-        let selectedFallback = selectedWhatsApp && hdrEnabled && allowHDRFallback
         resultPlatform = selectedPlatform
-        whatsappSDRFallback = false
-
         let selectedResolution = resolution
         let selectedFrameRate = selectedFPS
+        resultFPS = selectedFrameRate
         let uploadID = UUID().uuidString
         activeUploadID = uploadID
         activeExportID = uploadID
@@ -2437,8 +2419,6 @@ struct ContentView: View {
                     sharpenMode: selectedSharpenMode,
                     interframeMode: selectedInterframeMode,
                     platform: selectedPlatform,
-                    includeWhatsApp: selectedWhatsApp,
-                    allowHDRFallback: selectedFallback,
                     base: base,
                     token: token,
                     onProgress: { sent, total in
@@ -2464,8 +2444,7 @@ struct ContentView: View {
                 try await poll(
                     job: job,
                     base: base,
-                    token: token,
-                    includeWhatsApp: selectedWhatsApp
+                    token: token
                 )
 
             } catch is CancellationError {
@@ -2522,8 +2501,7 @@ struct ContentView: View {
     private func poll(
         job: String,
         base: String,
-        token: String,
-        includeWhatsApp: Bool
+        token: String
     ) async throws {
 
         let clock = ContinuousClock()
@@ -2566,32 +2544,17 @@ struct ContentView: View {
 
                 guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
 
-                // Older servers publish both download routes at the top-level ready state.
-                // Try the outputs independently, even if one has a transient transfer failure.
-                var transferError: Error?
                 if status.isReady(.master) && outputs.files[.master] == nil && outputs.errors[.master] == nil {
-                    stage = "Downloading Master"
-                    do { try await fetchOutput(.master, job: job, base: base, token: token) }
-                    catch { transferError = error }
+                    stage = "Downloading optimized video"
+                    try await fetchOutput(.master, job: job, base: base, token: token)
                 }
                 try Task.checkCancellation()
-                if includeWhatsApp {
-                    whatsappSDRFallback = status.whatsapp_fallback == true
-                    if status.whatsapp_state == "failed" {
-                        outputs.failed(.whatsapp, message: "Optimization unavailable. Master kept.")
-                    } else if status.isReady(.whatsapp) && outputs.files[.whatsapp] == nil && outputs.errors[.whatsapp] == nil {
-                        stage = "Downloading WhatsApp copy"
-                        do { try await fetchOutput(.whatsapp, job: job, base: base, token: token) }
-                        catch { transferError = error }
-                    }
-                }
-                if let transferError { throw transferError }
 
                 switch status.state {
                 case "queued":
                     stage = "Queued"
                 case "processing":
-                    stage = status.whatsapp_state == "processing" ? "Preparing WhatsApp copy" : status.stage ?? "Processing"
+                    stage = status.stage ?? "Optimizing video"
                 case "ready":
                     // Validate the downloaded output before completing the active session.
                     guard outputs.selected != nil else {
@@ -2600,12 +2563,7 @@ struct ContentView: View {
                         ])
                     }
                     progress = 100
-                    stage = status.whatsapp_fallback == true
-                        ? "WhatsApp SDR compatibility copy"
-                        : "Ready"
-                    if includeWhatsApp, outputs.errors[.whatsapp] != nil {
-                        failure = "WhatsApp Optimized is unavailable. Your Master video has been kept."
-                    }
+                    stage = "Ready"
                     return
 
                 case "cancelling":
@@ -2709,7 +2667,11 @@ struct ContentView: View {
             let file = try await NaiseLocalOutput.inspect(url, job: job, variant: variant)
             guard NaiseLocalOutput.exportSizeAllowed(file.bytes, platform: resultPlatform, variant: variant) else {
                 throw NSError(domain: "Naise+", code: 422,
-                              userInfo: [NSLocalizedDescriptionKey: "WhatsApp export exceeds the 32 MB limit."])
+                              userInfo: [NSLocalizedDescriptionKey: "Video exceeds the selected platform size limit."])
+            }
+            guard NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: resultFPS) else {
+                throw NSError(domain: "Naise+", code: 422,
+                              userInfo: [NSLocalizedDescriptionKey: "Video does not match the selected exact frame rate."])
             }
             try Task.checkCancellation()
             guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
@@ -3172,13 +3134,6 @@ struct NaisePlatformIcon: View {
                 p.addLine(to: pt(8.5, 13))
                 p.addLine(to: pt(11, 13))
                 p.addLine(to: pt(11, 21))
-                p.closeSubpath()
-                ctx.stroke(p, with: .foreground, style: style)
-            case "YouTube":
-                p.addRoundedRect(in: CGRect(x: 2.5 * s, y: 6 * s, width: 19 * s, height: 12 * s), cornerSize: CGSize(width: 4 * s, height: 4 * s))
-                p.move(to: pt(10.5, 9.5))
-                p.addLine(to: pt(10.5, 14.5))
-                p.addLine(to: pt(15, 12))
                 p.closeSubpath()
                 ctx.stroke(p, with: .foreground, style: style)
             default: // WhatsApp
