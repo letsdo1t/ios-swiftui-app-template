@@ -207,6 +207,67 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertFalse(NaiseTemporaryFiles.owns(URL(fileURLWithPath: "/private/example/NaiseBG-example.mp4")))
     }
 
+    func testShareTitleFollowsSelectedPlatform() {
+        for platform in NaiseSocialPolicy.platforms {
+            XCTAssertEqual(NaiseSocialPolicy.shareTitle(for: platform), "Share to \(platform)")
+        }
+        XCTAssertEqual(NaiseSocialPolicy.shareTitle(for: ""), "Share Video")
+    }
+
+    func testFullCacheCleanupRemovesOwnedMediaAndNestedCacheOnly() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let temporary = root.appendingPathComponent("tmp", isDirectory: true)
+        let caches = root.appendingPathComponent("Caches", isDirectory: true)
+        let nested = caches.appendingPathComponent("nested", isDirectory: true)
+        let documents = root.appendingPathComponent("Documents", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        for folder in [temporary, nested, documents] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let userFile = documents.appendingPathComponent("original.mp4")
+        let unrelated = temporary.appendingPathComponent("unrelated.mov")
+        try Data([1, 2, 3]).write(to: userFile)
+        try Data([4]).write(to: unrelated)
+        let owned = ["NaiseOriginal_a.mov", "NaisePicker_b.mov", "NaiseBG-c.mp4",
+                     "naise-edited-d.mp4", "naise-mixed-e.m4a", "naise-song-f.m4a"]
+        for name in owned {
+            try Data([1, 2]).write(to: temporary.appendingPathComponent(name))
+        }
+        try Data([1, 2, 3]).write(to: nested.appendingPathComponent(".hidden-cache"))
+        try fm.createSymbolicLink(at: caches.appendingPathComponent("external-link"), withDestinationURL: documents)
+
+        let report = NaiseTemporaryFiles.clearAll(temporaryDirectory: temporary, cacheDirectory: caches)
+        XCTAssertEqual(report.bytes, 15)
+        XCTAssertEqual(report.failed, 0)
+        XCTAssertTrue(fm.fileExists(atPath: userFile.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: temporary.path), ["unrelated.mov"])
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: caches.path).isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: caches.path))
+        let second = NaiseTemporaryFiles.clearAll(temporaryDirectory: temporary, cacheDirectory: caches)
+        XCTAssertEqual(second.bytes, 0)
+        XCTAssertEqual(second.failed, 0)
+    }
+
+    func testFullCacheCleanupRefusesRedirectedCacheRoot() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let temporary = root.appendingPathComponent("tmp", isDirectory: true)
+        let documents = root.appendingPathComponent("Documents", isDirectory: true)
+        let cacheLink = root.appendingPathComponent("Caches")
+        defer { try? fm.removeItem(at: root) }
+        for folder in [temporary, documents] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let original = documents.appendingPathComponent("original.mov")
+        try Data([1]).write(to: original)
+        try fm.createSymbolicLink(at: cacheLink, withDestinationURL: documents)
+        let report = NaiseTemporaryFiles.clearAll(temporaryDirectory: temporary, cacheDirectory: cacheLink)
+        XCTAssertGreaterThan(report.failed, 0)
+        XCTAssertTrue(fm.fileExists(atPath: original.path))
+    }
+
     func testResultTracksOriginalAndEditedURLsForScopedCleanup() {
         var results = NaiseResultFiles(jobID: "job", preferred: .master)
         let master = file(.master)

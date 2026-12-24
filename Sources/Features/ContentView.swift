@@ -85,6 +85,9 @@ enum NaiseVariant: String, CaseIterable {
 
 enum NaiseSocialPolicy {
     static let platforms = ["Instagram", "Threads", "TikTok", "Facebook", "WhatsApp"]
+    static func shareTitle(for platform: String) -> String {
+        platforms.contains(platform) ? "Share to \(platform)" : "Share Video"
+    }
     static let maxBytes: [String: Int64] = [
         "Instagram": 100_000_000, "Threads": 100_000_000, "TikTok": 300_000_000,
         "Facebook": 100_000_000, "WhatsApp": 32_000_000
@@ -237,13 +240,81 @@ enum NaiseTemporaryFiles {
         catch { return 0 }
     }
 
-    static func clear(excluding protected: Set<URL>) -> Int64 {
-        let dir = FileManager.default.temporaryDirectory
-        let retained = Set(protected.map { $0.standardizedFileURL.path })
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return files.reduce(Int64(0)) { bytes, url in
-            bytes + (retained.contains(url.standardizedFileURL.path) ? 0 : remove(url))
+    struct CacheReport: Sendable {
+        var bytes: Int64 = 0
+        var removed: Int = 0
+        var failed: Int = 0
+
+        var message: String {
+            let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            if failed > 0 {
+                return "Device cache partially cleared: \(size) removed. \(failed) items could not be cleared."
+            }
+            return "Device cache cleared: \(size) removed."
         }
+    }
+
+    // Only app-owned media in tmp, plus the contents of the app's Caches directory.
+    // Never traverse symlinks, clear Documents, Photos, preferences or Keychain.
+    static func clearAll(
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        cacheDirectory: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    ) -> CacheReport {
+        let fm = FileManager.default
+        var report = CacheReport()
+
+        func clearItem(_ url: URL) {
+            do {
+                let attributes = try fm.attributesOfItem(atPath: url.path)
+                let type = attributes[.type] as? FileAttributeType
+                if type == .typeDirectory {
+                    let failedBefore = report.failed
+                    for child in try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+                        clearItem(child)
+                    }
+                    // Do not recursively remove a directory with a failed child.
+                    guard report.failed == failedBefore else { return }
+                    guard try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).isEmpty else {
+                        report.failed += 1
+                        return
+                    }
+                }
+                let bytes = type == .typeRegular ? ((attributes[.size] as? NSNumber)?.int64Value ?? 0) : 0
+                try fm.removeItem(at: url)
+                report.bytes += bytes
+                report.removed += 1
+            } catch {
+                report.failed += 1
+            }
+        }
+
+        func clearDirectory(_ directory: URL, filter: (URL) -> Bool) {
+            // A missing cache directory is already clear. A symlink root is not safe.
+            do {
+                let attributes = try fm.attributesOfItem(atPath: directory.path)
+                guard (attributes[.type] as? FileAttributeType) == .typeDirectory else {
+                    report.failed += 1
+                    return
+                }
+                for child in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where filter(child) {
+                    clearItem(child)
+                }
+            } catch {
+                let nsError = error as NSError
+                if nsError.domain != NSCocoaErrorDomain ||
+                    ![NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(nsError.code) {
+                    report.failed += 1
+                }
+            }
+        }
+
+        clearDirectory(temporaryDirectory) { owns($0, directory: temporaryDirectory) }
+        if let cacheDirectory {
+            clearDirectory(cacheDirectory) { _ in true }
+        } else {
+            report.failed += 1
+        }
+        return report
     }
 }
 
@@ -716,13 +787,39 @@ private enum NaiseAPI {
             return try JSONDecoder().decode(NaiseJobCreated.self, from: data).job_id
         }
     }
-    static func clearCache(base: String, token: String) async throws -> String {
-        let req = try request("cache/clear", base: base, token: token, method: "POST")
-        let (data, response) = try await session.data(for: req)
+    struct ServerCacheReport: Decodable {
+        let state: String
+        let removed_jobs: Int
+        let preserved_jobs: Int
+        let preserved_active_uploads: Int
+        let failed_jobs: Int
+
+        var message: String {
+            let retained = "\(preserved_jobs) protected jobs and \(preserved_active_uploads) active uploads kept."
+            if failed_jobs > 0 {
+                return "Server cache partially cleared: \(removed_jobs) jobs removed, \(failed_jobs) failed. " + retained
+            }
+            return "Server cache cleared: \(removed_jobs) completed jobs removed. " + retained
+        }
+    }
+
+    static func clearCache(base: String, token: String) async throws -> ServerCacheReport {
+        var req = try request("cache/clear", base: base, token: token, method: "POST")
+        req.timeoutInterval = 8
+        // Cleanup is optional; it must never hold the offline device cleanup hostage.
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 8
+        config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        let cleanupSession = URLSession(configuration: config, delegate: NaiseNetworkDelegate(), delegateQueue: nil)
+        defer { cleanupSession.invalidateAndCancel() }
+        let (data, response) = try await cleanupSession.data(for: req)
         try validated(response, data: data, expected: 200)
-        let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        let bytes = payload["bytes_cleared"] as? Int64 ?? Int64(payload["bytes_cleared"] as? Int ?? 0)
-        return String(format: "Cache cleared. %.2f MB released.", Double(bytes) / 1_000_000)
+        let payload = try JSONDecoder().decode(ServerCacheReport.self, from: data)
+        guard payload.state == "cleared" else { throw URLError(.badServerResponse) }
+        return payload
     }
 
     static func reserveUpload(id: String, totalBytes: Int64, base: String, token: String) async throws {
@@ -848,6 +945,9 @@ struct ContentView: View {
     @State private var settings = false
     @State private var confirmingClearCache = false
     @State private var clearingCache = false
+    @State private var cacheStatus: String?
+    @State private var pendingShareJob = ""
+    @State private var platformSharePrompt = false
     @State private var shareItem: NaiseShareItem?
     @State private var isSavingToPhotos = false
     @State private var player: AVPlayer?
@@ -912,6 +1012,9 @@ struct ContentView: View {
         }
         .onAppear { replayReveal() }
         .onChange(of: page) { replayReveal() }
+        .onChange(of: platformShareAvailable, initial: true) { _, available in
+            if available { offerPendingPlatformShare() }
+        }
         .onChange(of: pageLandscape, initial: true) { _, landscape in
             guard !showFullscreen else { return }
             NaiseOrientation.lock(landscape: landscape)
@@ -1925,19 +2028,70 @@ struct ContentView: View {
             .opacity(saved ? 0.55 : 1)
 
             Button {
-                guard let file, validateResultAction(file) else { return }
-                shareItem = NaiseShareItem(url: file.url)
+                shareSelectedOutput()
             } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 56, height: 50)
-                    .background { glass(RoundedRectangle(cornerRadius: 17)) }
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 17, weight: .medium))
+                    Text(platformShareTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background { glass(RoundedRectangle(cornerRadius: 17)) }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Share video")
-            .disabled(file == nil || isSavingToPhotos)
+            .accessibilityLabel(platformShareTitle)
+            .disabled(file == nil || processing || isSavingToPhotos || clearingCache)
+            .confirmationDialog(
+                "Ready for \(resultPlatform)?",
+                isPresented: $platformSharePrompt,
+                titleVisibility: .visible
+            ) {
+                Button(platformShareTitle) { shareSelectedOutput() }
+                Button("Continue Editing", role: .cancel) {}
+            } message: {
+                Text("Select \(resultPlatform) in the iOS share menu. If it isn't available, save the video to Photos and post from the app.")
+            }
         }
         .naiseReveal(revealed, 3)
+    }
+
+    private var platformShareTitle: String {
+        NaiseSocialPolicy.shareTitle(for: resultPlatform)
+    }
+
+    private var platformShareAvailable: Bool {
+        !pendingShareJob.isEmpty && pendingShareJob == outputs.jobID &&
+        outputs.selected != nil && NaiseSocialPolicy.platforms.contains(resultPlatform) &&
+        page == 2 && scenePhase == .active && !processing && !settings && !clearingCache &&
+        !isSavingToPhotos && !showVideoPicker && !showFullscreen && !showResultPlayer &&
+        editorRequest == nil && shareItem == nil && failure == nil && !showInfo &&
+        !platformSharePrompt
+    }
+
+    @MainActor
+    private func offerPendingPlatformShare() {
+        guard platformShareAvailable else { return }
+        // A successful export offers sharing once. Cancelling keeps the Result and editor.
+        pendingShareJob = ""
+        platformSharePrompt = true
+    }
+
+    @MainActor
+    private func shareSelectedOutput() {
+        guard !processing, !clearingCache, !isSavingToPhotos,
+              shareItem == nil, let file = outputs.selected,
+              validateResultAction(file) else { return }
+        pendingShareJob = ""
+        platformSharePrompt = false
+        player?.pause()
+        // Public UIKit share extensions are user-selected. Share the inspected local
+        // output as-is, with no transcoding or automated posting.
+        shareItem = NaiseShareItem(url: file.url)
     }
 
     private var resultNavigation: some View {
@@ -2039,9 +2193,11 @@ struct ContentView: View {
                 Section("Private backend") {
                     TextField("https://your-tunnel.trycloudflare.com", text: $serverURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .disabled(clearingCache)
                     SecureField("X-API-Key (required)", text: $serverToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .disabled(clearingCache)
                     Text("Quick Tunnel addresses can change when restarted. Only use a server you control.").font(.caption)
                 }
                 Section("Storage & Cache") {
@@ -2056,9 +2212,9 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .disabled(clearingCache || processing || isSavingToPhotos || importingVideo)
+                    .disabled(!canClearTemporaryCache)
                     .confirmationDialog(
-                        "Clear temporary cache?",
+                        "Clear all temporary cache?",
                         isPresented: $confirmingClearCache,
                         titleVisibility: .visible
                     ) {
@@ -2067,11 +2223,17 @@ struct ContentView: View {
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Completed temporary server jobs and their temporary exported videos will be removed. Active jobs, active uploads, original videos in Photos and recovery files will be kept.")
+                        Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, app settings and active server jobs are not deleted.")
                     }
-                    Text("Old temporary job files and exports are removed. Active jobs, uploads, Photos videos and recovery data are kept.")
+                    Text("Works offline on this iPhone. When the server is reachable, completed server jobs are also cleared.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let cacheStatus {
+                        Text(cacheStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(cacheStatus)
+                    }
                 }
                 Section("Processing") {
                     Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
@@ -2089,23 +2251,65 @@ struct ContentView: View {
                         failure = "Could not save API key securely."
                     }
                 }
+                .disabled(clearingCache)
             }
         }
+        .interactiveDismissDisabled(clearingCache)
     }
+
+    private var canClearTemporaryCache: Bool {
+        !clearingCache && !processing && !importingVideo && !isSavingToPhotos &&
+        !cancellingExport && activeTask == nil && !showVideoPicker && !platformSharePrompt &&
+        editorRequest == nil && shareItem == nil && !showFullscreen && !showResultPlayer
+    }
+
     @MainActor
     private func clearTemporaryCache() async {
-        guard !clearingCache, !processing, !importingVideo, !isSavingToPhotos, editorRequest == nil, shareItem == nil else { return }
+        guard canClearTemporaryCache else { return }
         clearingCache = true
+        cacheStatus = "Clearing device cache…"
         defer { clearingCache = false }
 
-        let protected = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
-        let localBytes = await Task.detached(priority: .utility) { NaiseTemporaryFiles.clear(excluding: protected) }.value
-        let local = "Device cache: \(ByteCountFormatter.string(fromByteCount: localBytes, countStyle: .file)) released. Current video kept."
+        // Release the current preview and reset only the in-memory media session
+        // before deleting its files. User-confirmed unsaved results are discarded.
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        outputs = NaiseResultFiles()
+        pendingShareJob = ""
+        platformSharePrompt = false
+        inputURL = nil
+        clip = NaiseClipInfo()
+        importDiagnostic = ""
+        resultPlatform = ""
+        resultFPS = 0
+        progress = 0
+        stage = "Ready"
+        page = 0
+
+        // Complete the local operation first; no reachability check or API
+        // request is required for local deletion, even in Airplane Mode.
+        let local = await Task.detached(priority: .utility) {
+            URLCache.shared.removeAllCachedResponses()
+            return NaiseTemporaryFiles.clearAll()
+        }.value
+        let localMessage = local.message
+        cacheStatus = localMessage
+        let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = serverToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !token.isEmpty else {
+            cacheStatus = localMessage + "\nServer cache not contacted: server settings are incomplete."
+            return
+        }
+
+        cacheStatus = localMessage + "\nChecking server cache…"
         do {
-            let message = try await NaiseAPI.clearCache(base: serverURL, token: serverToken)
-            failure = message + "\n" + local
+            let result = try await NaiseAPI.clearCache(base: base, token: token)
+            cacheStatus = localMessage + "\n" + result.message
         } catch {
-            failure = local + "\nCould not clear server cache: \(error.localizedDescription)"
+            // Do not report server success if the connection or response failed.
+            // The user can repeat Clear Cache when online; no queued deletion.
+            cacheStatus = localMessage + "\nServer cleanup not confirmed. Try again when online."
         }
     }
 
@@ -2284,6 +2488,8 @@ struct ContentView: View {
             player?.pause()
             player = nil
             outputs = NaiseResultFiles()
+            pendingShareJob = ""
+            platformSharePrompt = false
             inputURL = url
             for old in obsolete where old != url { NaiseTemporaryFiles.remove(old) }
             progress = 0
@@ -2369,6 +2575,8 @@ struct ContentView: View {
         player?.pause()
         player = nil
         outputs = NaiseResultFiles()
+        pendingShareJob = ""
+        platformSharePrompt = false
         for old in obsolete { NaiseTemporaryFiles.remove(old) }
         // The platform policy is always active; one final output only.
         let preferred: NaiseVariant = .master
@@ -2446,6 +2654,10 @@ struct ContentView: View {
                     base: base,
                     token: token
                 )
+                try Task.checkCancellation()
+                if stage == "Ready", progress == 100, outputs.jobID == job, outputs.selected != nil {
+                    pendingShareJob = job
+                }
 
             } catch is CancellationError {
 
