@@ -98,6 +98,66 @@ enum NaiseSocialPolicy {
     }
 }
 
+// Instagram's documented native Story handoff. The public Meta App ID is
+// not an access token or a client secret. Never transcode a selected result
+// merely to fit this handoff; use the existing system share menu instead.
+enum NaiseInstagramStory {
+    static let maxBytes: Int64 = 50_000_000
+    static let maxDuration: Double = 20
+    static let videoKey = "com.instagram.sharedSticker.backgroundVideo"
+    static let scheme = "instagram-stories"
+
+    static func destination(for platform: String) -> URL? {
+        guard platform == "Instagram" else { return nil }
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "share"
+        components.queryItems = [URLQueryItem(name: "source_application", value: "1179527731486793")]
+        return components.url
+    }
+
+    static func isEligible(width: Int, height: Int, bytes: Int64, duration: Double) -> Bool {
+        // Conservative portrait Story limits: do not crop landscape, downscale,
+        // trim, or send a large pasteboard payload. The full file stays available.
+        guard (720...1080).contains(width), (1280...1920).contains(height),
+              bytes > 0, bytes < maxBytes, duration.isFinite,
+              duration > 0, duration <= maxDuration else { return false }
+        return width * 16 == height * 9
+    }
+
+    static func videoData(for file: NaiseLocalOutput) async -> Data? {
+        guard file.url.isFileURL,
+              ["mp4", "mov", "m4v"].contains(file.url.pathExtension.lowercased()),
+              isEligible(width: file.width, height: file.height, bytes: file.bytes, duration: maxDuration)
+        else { return nil }
+        do {
+            let asset = AVURLAsset(url: file.url)
+            let duration = (try await asset.load(.duration)).seconds
+            guard isEligible(width: file.width, height: file.height, bytes: file.bytes, duration: duration),
+                  let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+            let formats = try await track.load(.formatDescriptions)
+            guard !formats.isEmpty, formats.allSatisfy({
+                let codec = CMFormatDescriptionGetMediaSubType($0)
+                return codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC
+            }) else { return nil }
+
+            // Bound memory usage even if the file size changes during preparation.
+            let url = file.url
+            let expectedBytes = file.bytes
+            return await Task.detached(priority: .userInitiated) { () -> Data? in
+                do {
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    guard let data = try handle.read(upToCount: Int(NaiseInstagramStory.maxBytes)),
+                          Int64(data.count) == expectedBytes,
+                          !data.isEmpty else { return nil }
+                    return data
+                } catch { return nil }
+            }.value
+        } catch { return nil }
+    }
+}
+
 struct NaiseLocalOutput {
     let jobID: String
     let variant: NaiseVariant
@@ -949,6 +1009,7 @@ struct ContentView: View {
     @State private var pendingShareJob = ""
     @State private var platformSharePrompt = false
     @State private var shareItem: NaiseShareItem?
+    @State private var directShareInProgress = false
     @State private var isSavingToPhotos = false
     @State private var player: AVPlayer?
     @State private var activeTask: Task<Void, Never>?
@@ -1936,6 +1997,7 @@ struct ContentView: View {
                 resultNavigation
             }
         }
+        .disabled(directShareInProgress)
         .onChange(of: file?.url, initial: true) { _, _ in
             player?.pause()
             if let file {
@@ -2032,7 +2094,7 @@ struct ContentView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 17, weight: .medium))
-                    Text(platformShareTitle)
+                    Text(directShareInProgress ? "Opening…" : platformShareTitle)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -2044,16 +2106,28 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(platformShareTitle)
-            .disabled(file == nil || processing || isSavingToPhotos || clearingCache)
+            .disabled(file == nil || processing || isSavingToPhotos || clearingCache || directShareInProgress)
+            .contextMenu {
+                if resultPlatform == "Instagram" {
+                    Button { shareSelectedOutput(preferDirect: false) } label: {
+                        Label("Share via iOS Menu", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
             .confirmationDialog(
                 "Ready for \(resultPlatform)?",
                 isPresented: $platformSharePrompt,
                 titleVisibility: .visible
             ) {
                 Button(platformShareTitle) { shareSelectedOutput() }
+                if resultPlatform == "Instagram" {
+                    Button("Share via iOS Menu") { shareSelectedOutput(preferDirect: false) }
+                }
                 Button("Continue Editing", role: .cancel) {}
             } message: {
-                Text("Select \(resultPlatform) in the iOS share menu. If it isn't available, save the video to Photos and post from the app.")
+                Text(resultPlatform == "Instagram"
+                     ? "Open Instagram Stories with a compatible video. If unavailable, use the iOS share menu or save to Photos."
+                     : "Select \(resultPlatform) in the iOS share menu. If it isn't available, save the video to Photos and post from the app.")
             }
         }
         .naiseReveal(revealed, 3)
@@ -2068,7 +2142,7 @@ struct ContentView: View {
         outputs.selected != nil && NaiseSocialPolicy.platforms.contains(resultPlatform) &&
         page == 2 && scenePhase == .active && !processing && !settings && !clearingCache &&
         !isSavingToPhotos && !showVideoPicker && !showFullscreen && !showResultPlayer &&
-        editorRequest == nil && shareItem == nil && failure == nil && !showInfo &&
+        editorRequest == nil && shareItem == nil && !directShareInProgress && failure == nil && !showInfo &&
         !platformSharePrompt
     }
 
@@ -2081,16 +2155,58 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func shareSelectedOutput() {
-        guard !processing, !clearingCache, !isSavingToPhotos,
+    private func shareSelectedOutput(preferDirect: Bool = true) {
+        guard !processing, !clearingCache, !isSavingToPhotos, !directShareInProgress,
               shareItem == nil, let file = outputs.selected,
               validateResultAction(file) else { return }
         pendingShareJob = ""
         platformSharePrompt = false
         player?.pause()
-        // Public UIKit share extensions are user-selected. Share the inspected local
-        // output as-is, with no transcoding or automated posting.
-        shareItem = NaiseShareItem(url: file.url)
+
+        guard preferDirect, let destination = NaiseInstagramStory.destination(for: resultPlatform),
+              UIApplication.shared.canOpenURL(destination) else {
+            // Other platforms, and missing Instagram, retain the native share
+            // menu. No unsupported URL scheme or automatic posting.
+            shareItem = NaiseShareItem(url: file.url)
+            return
+        }
+
+        directShareInProgress = true
+        Task { @MainActor in
+            defer { directShareInProgress = false }
+            let data = await NaiseInstagramStory.videoData(for: file)
+
+            // Preparation suspends. Re-check identity and activity before handing
+            // a user's video to another app or presenting the fallback.
+            guard !Task.isCancelled, page == 2, scenePhase == .active,
+                  resultPlatform == "Instagram", !processing, !clearingCache,
+                  !isSavingToPhotos, editorRequest == nil, !settings,
+                  shareItem == nil, outputs.jobID == file.jobID,
+                  outputs.selected?.url == file.url, validateResultAction(file)
+            else { return }
+
+            guard let data else {
+                shareItem = NaiseShareItem(url: file.url)
+                return
+            }
+            let board = UIPasteboard.general
+            board.setItems([[NaiseInstagramStory.videoKey: data]], options: [
+                .expirationDate: Date().addingTimeInterval(300),
+                .localOnly: true
+            ])
+            let change = board.changeCount
+            let opened = await UIApplication.shared.open(destination, options: [:])
+            if !opened {
+                // Don't clear clipboard content that changed during the handoff.
+                if board.changeCount == change { board.items = [] }
+                if scenePhase == .active, page == 2, outputs.jobID == file.jobID,
+                   outputs.selected?.url == file.url, validateResultAction(file) {
+                    shareItem = NaiseShareItem(url: file.url)
+                }
+            }
+            // A successful open only means Instagram received the handoff request.
+            // The user always completes (or cancels) the post in Instagram.
+        }
     }
 
     private var resultNavigation: some View {
@@ -2259,7 +2375,7 @@ struct ContentView: View {
     private var canClearTemporaryCache: Bool {
         !clearingCache && !processing && !importingVideo && !isSavingToPhotos &&
         !cancellingExport && activeTask == nil && !showVideoPicker && !platformSharePrompt &&
-        editorRequest == nil && shareItem == nil && !showFullscreen && !showResultPlayer
+        editorRequest == nil && shareItem == nil && !directShareInProgress && !showFullscreen && !showResultPlayer
     }
 
     @MainActor
@@ -2390,7 +2506,7 @@ struct ContentView: View {
     }
 
     @MainActor private func importVideo(_ result: PHPickerResult?) async {
-        guard !isSavingToPhotos, !processing, !importingVideo, !clearingCache, let result else { return }
+        guard !isSavingToPhotos, !processing, !importingVideo, !clearingCache, !directShareInProgress, let result else { return }
         importingVideo = true
         defer { importingVideo = false }
         var importedURL: URL?
@@ -2502,7 +2618,7 @@ struct ContentView: View {
     @MainActor
     private func beginProcessing() {
 
-        guard let inputURL, !processing, !isSavingToPhotos, !importingVideo, !clearingCache else { return }
+        guard let inputURL, !processing, !isSavingToPhotos, !importingVideo, !clearingCache, !directShareInProgress else { return }
 
         let base = serverURL
             .trimmingCharacters(in: .whitespacesAndNewlines)

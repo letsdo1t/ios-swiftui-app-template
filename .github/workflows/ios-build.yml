@@ -75,7 +75,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Verify Photos privacy usage descriptions
+      - name: Verify Photos privacy and Instagram share configuration
         run: |
           set -euo pipefail
           APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
@@ -92,6 +92,13 @@ jobs:
             fi
             echo "Verified $KEY"
           done
+
+          SHARE_SCHEME=$(/usr/libexec/PlistBuddy -c "Print :LSApplicationQueriesSchemes:0" "$INFO_PLIST" 2>/dev/null || true)
+          if [ "$SHARE_SCHEME" != "instagram-stories" ]; then
+            echo "::error::Missing Instagram Stories query scheme in generated Info.plist."
+            exit 1
+          fi
+          echo "Verified Instagram Stories query scheme"
 
       - name: Package unsigned IPA
         id: package

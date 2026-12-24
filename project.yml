@@ -33,6 +33,19 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+    info:
+      path: Info.plist
+      properties:
+        LSApplicationQueriesSchemes:
+          - instagram-stories
+        CFBundleDisplayName: "Naise+"
+        NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
+        NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.naiseplus.app

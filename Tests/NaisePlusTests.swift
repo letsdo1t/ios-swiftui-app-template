@@ -4,6 +4,36 @@ import CoreGraphics
 @testable import NaisePlus
 
 final class NaisePlusTests: XCTestCase {
+    func testInstagramStoryDestinationOnlyForInstagram() throws {
+        let url = try XCTUnwrap(NaiseInstagramStory.destination(for: "Instagram"))
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "instagram-stories")
+        XCTAssertEqual(components.host, "share")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "source_application", value: "1179527731486793")])
+        for platform in ["Facebook", "TikTok", "Threads", "WhatsApp", ""] {
+            XCTAssertNil(NaiseInstagramStory.destination(for: platform))
+        }
+    }
+
+    func testInstagramStoryDirectShareProtectsOriginalVideo() {
+        func eligible(_ width: Int = 1080, _ height: Int = 1920,
+                      _ bytes: Int64 = 20_000_000, _ duration: Double = 15) -> Bool {
+            NaiseInstagramStory.isEligible(width: width, height: height, bytes: bytes, duration: duration)
+        }
+        XCTAssertTrue(eligible())
+        XCTAssertTrue(eligible(720, 1280, 49_999_999, 20))
+        XCTAssertFalse(eligible(1080, 1920, 50_000_000))
+        XCTAssertFalse(eligible(1080, 1920, 0))
+        XCTAssertFalse(eligible(1080, 1920, 20_000_000, 20.01))
+        XCTAssertFalse(eligible(1080, 1920, 20_000_000, 0))
+        XCTAssertFalse(eligible(1080, 1920, 20_000_000, .nan))
+        XCTAssertFalse(eligible(1080, 1920, 20_000_000, .infinity))
+        XCTAssertFalse(eligible(1920, 1080))
+        XCTAssertFalse(eligible(1440, 2560))
+        XCTAssertFalse(eligible(1080, 1080))
+        XCTAssertFalse(eligible(-1, 1920))
+    }
+
     func testMeasuredAverageFrameRateUsesActualFrameCountAndDuration() {
         let measured = NaiseClipInfo.measuredFrameRate(frameCount: 720, duration: 12.008)
         XCTAssertNotNil(measured)
