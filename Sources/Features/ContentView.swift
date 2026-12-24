@@ -689,7 +689,7 @@ private enum NaiseAPI {
         throw URLError(.unknown)
     }
 
-    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, interframeMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
@@ -772,7 +772,8 @@ private enum NaiseAPI {
         field("vivid_mode", vividMode)
         field("denoise_mode", denoiseMode)
         field("sharpen_mode", sharpenMode)
-        field("interframe_mode", interframeMode)
+        // Always let the backend decide whether interpolation is needed.
+        field("interframe_mode", "auto")
         field("platform", platform)
         field("whatsapp_copy", "false")
         field("allow_hdr_fallback", "false")
@@ -936,7 +937,6 @@ struct ContentView: View {
     @State private var hdrEnabled = false
     @State private var vividEnabled = false
     @State private var sharpenEnabled = false
-    @State private var smartInterframeEnabled = false
     @State private var page = 0
     @State private var processing = false
     @State private var progress = 0
@@ -1595,11 +1595,10 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     enhanceTile("Denoise", "Reduce noise", "waveform", $denoiseEnabled)
                     enhanceTile("HDR", "OFF = SDR", "sun.max", $hdrEnabled)
-                    enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
                 }
                 HStack(spacing: 10) {
+                    enhanceTile("Vivid", "Richer colour", "drop", $vividEnabled)
                     enhanceTile("Adaptive Sharpen", "Enhance details", "viewfinder", $sharpenEnabled)
-                    enhanceTile("AI Smart Interframe", "AI when enabled", "film", $smartInterframeEnabled)
                 }
 
             }
@@ -2482,7 +2481,6 @@ struct ContentView: View {
             hdrEnabled = false
             vividEnabled = false
             sharpenEnabled = false
-            smartInterframeEnabled = false
             resultFPS = 0
             let obsolete = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
             player?.pause()
@@ -2595,7 +2593,6 @@ struct ContentView: View {
         let selectedVividMode = vividEnabled ? "on" : "off"
         let selectedDenoiseMode = denoiseEnabled ? "on" : "off"
         let selectedSharpenMode = sharpenEnabled ? "on" : "off"
-        let selectedInterframeMode = smartInterframeEnabled ? "auto" : "off"
 
         activeTask = Task { @MainActor in
 
@@ -2625,7 +2622,6 @@ struct ContentView: View {
                     vividMode: selectedVividMode,
                     denoiseMode: selectedDenoiseMode,
                     sharpenMode: selectedSharpenMode,
-                    interframeMode: selectedInterframeMode,
                     platform: selectedPlatform,
                     base: base,
                     token: token,
