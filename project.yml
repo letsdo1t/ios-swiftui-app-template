@@ -55,13 +55,15 @@ targets:
           - snssdk1180
         FacebookAppID: "1179527731486793"
         FacebookDisplayName: "Naise+"
-        TikTokClientKey: awimjajoic41yin6
-        # Where TikTok sends its reply. Replace with a registered https universal link once the
+        # Public key of the "NAISE+ iOS Test" sandbox. An App Store build needs the production key
+        # here, in the reply link and in CFBundleURLSchemes, after TikTok approves the app.
+        TikTokClientKey: sbawvptufqdcd9vopg
+        # Where TikTok sends its reply, as seen on a device. Replace with a registered https universal link once the
         # app is signed with a paid Apple membership (Associated Domains).
-        NaiseTikTokRedirectURI: "awimjajoic41yin6://tiktok-share"
+        NaiseTikTokRedirectURI: "sbawvptufqdcd9vopg://response.bridge.bytedance.com"
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
-            CFBundleURLSchemes: [awimjajoic41yin6]
+            CFBundleURLSchemes: [sbawvptufqdcd9vopg]
           # Lets Facebook link back to this app, as Meta's iOS setup asks.
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [fb1179527731486793]

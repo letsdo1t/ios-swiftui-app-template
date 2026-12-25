@@ -157,6 +157,23 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertFalse(NaiseShareReturn.isRefusal(openedAt: nil, now: start))
     }
 
+    func testTikTokRefusalsAreExplained() {
+        XCTAssertNil(NaiseTikTokShare.problem(state: 20000, error: 0))
+        XCTAssertNil(NaiseTikTokShare.problem(state: 20013, error: -2))
+        XCTAssertNotNil(NaiseTikTokShare.problem(state: 20003, error: -4))
+        XCTAssertNotNil(NaiseTikTokShare.problem(state: 20000, error: -3))
+    }
+
+    /// The exact shape TikTok returned to an iPhone, matched against the configured reply link.
+    @MainActor
+    func testRealTikTokReplyMatchesTheConfiguredLink() throws {
+        let key = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "TikTokClientKey") as? String)
+        XCTAssertTrue(key.hasPrefix("sb"), "This build must use the sandbox key")
+        let reply = try XCTUnwrap(URL(string: "\(key)://response.bridge.bytedance.com?request_id=abc&error_code=-4&share_state=20003"))
+        XCTAssertTrue(reply.absoluteString.hasPrefix(NaiseTikTokShare.redirectURI))
+        XCTAssertTrue(NaiseTikTokShare.isReply(reply, to: "abc"))
+    }
+
     @MainActor
     func testTikTokReplyLinkReachesThisApp() throws {
         XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok", clientKey: "key"))

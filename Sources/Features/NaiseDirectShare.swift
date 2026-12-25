@@ -213,7 +213,24 @@ enum NaiseTikTokShare {
             Task { @MainActor in
                 NaiseShareReport.add(result)
                 pending = nil
+                if let share, let problem = problem(state: share.shareState.rawValue, error: share.errorCode.rawValue) {
+                    NotificationCenter.default.post(name: NaiseShareReturn.tikTokFailed, object: problem)
+                }
             }
+        }
+    }
+
+    /// Explains a refusal in plain words. Nil for success and for a share the user cancelled.
+    nonisolated static func problem(state: Int, error: Int) -> String? {
+        if [20013, 20015].contains(state) || error == -2 { return nil }
+        if state == 20000 && error == 0 { return nil }
+        switch state {
+        case 20003: return "TikTok did not allow this app to share yet. The video is saved in Photos."
+        case 20004: return "Log in to TikTok, then share again."
+        case 20005: return "Allow TikTok to use Photos in iPhone Settings, then share again."
+        case 20006: return "TikTok has no internet connection. Try again."
+        case 20007: return "TikTok did not accept the video length."
+        default: return "TikTok did not accept the video (code \(state)). It is saved in Photos."
         }
     }
 

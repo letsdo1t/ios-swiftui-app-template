@@ -7,6 +7,8 @@ enum NaiseShareReturn {
     /// Set when Facebook is opened for a Story. Facebook coming straight back means it refused.
     static var storyOpenedAt: Date?
     static let storyRefused = Notification.Name("NaiseShareReturn.storyRefused")
+    /// The object is the message to show.
+    static let tikTokFailed = Notification.Name("NaiseShareReturn.tikTokFailed")
 
     static func handle(_ url: URL) {
         NaiseShareReport.add(summary(of: url))
