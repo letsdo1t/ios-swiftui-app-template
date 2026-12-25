@@ -240,7 +240,20 @@ enum NaiseVideoAudioExtractor {
 
 struct NaiseLocalEditorView: View {
     let request: NaiseEditorRequest
-    let onApply: (NaiseLocalOutput) -> Bool
+    @Binding var outputs: NaiseResultFiles
+    let platform: String
+    let onApply: @MainActor (NaiseLocalOutput, NaiseLocalOutput) -> Bool
+    let onSave: @MainActor (NaiseLocalOutput) async throws -> Void
+    let onShare: @MainActor (NaiseLocalOutput, Bool) async throws -> Bool
+
+    @State private var source: NaiseLocalOutput
+    @State private var shareItem: NaiseShareItem?
+    @State private var activeAction: PreviewAction?
+    @State private var pendingVersion: NaiseLocalOutput?
+
+    private enum PreviewAction: Equatable {
+        case apply, save, share
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -286,14 +299,26 @@ struct NaiseLocalEditorView: View {
     @State private var keyboardFrame = CGRect.null
     @State private var unobscuredTextSize = CGSize.zero
 
-    init(request: NaiseEditorRequest, onApply: @escaping (NaiseLocalOutput) -> Bool) {
+    init(request: NaiseEditorRequest, outputs: Binding<NaiseResultFiles>, platform: String,
+         onApply: @escaping @MainActor (NaiseLocalOutput, NaiseLocalOutput) -> Bool,
+         onSave: @escaping @MainActor (NaiseLocalOutput) async throws -> Void,
+         onShare: @escaping @MainActor (NaiseLocalOutput, Bool) async throws -> Bool) {
         self.request = request
+        self._outputs = outputs
+        self.platform = platform
         self.onApply = onApply
+        self.onSave = onSave
+        self.onShare = onShare
+        _source = State(initialValue: request.source)
         _tool = State(initialValue: request.tool)
     }
 
     private var overlays: [NaiseEditorText] { [overlay, timeOverlay, dateOverlay, locationOverlay] }
     private var changed: Bool { mix.changed || trim.changed || overlays.contains(where: { $0.hasText }) }
+    private var busy: Bool { exporting || importing || activeAction != nil || shareItem != nil }
+    private var readyForAction: Bool { ready && !busy && !location.loading }
+    private var saved: Bool { !changed && outputs.saved.contains(source.url) }
+    private var shareTitle: String { NaiseSocialPolicy.shareTitle(for: platform) }
     private var theme: NaiseTheme { NaiseTheme(isDark: true) }
     private var activeOverlay: Binding<NaiseEditorText>? {
         switch tool {
@@ -305,10 +330,11 @@ struct NaiseLocalEditorView: View {
         }
     }
     private struct PreviewSettings: Equatable {
+        let sourceURL: URL
         let mix: NaiseEditorMix
         let trim: NaiseEditorTrim
     }
-    private var ratio: CGFloat { CGFloat(request.source.width) / CGFloat(max(1, request.source.height)) }
+    private var ratio: CGFloat { CGFloat(source.width) / CGFloat(max(1, source.height)) }
     private var maxSongStart: Double { max(0, songDuration - min(duration, songDuration)) }
     private var ink: Color { .white }
     private var typingOnVideo: Bool { tool == .text && editingText }
@@ -318,7 +344,7 @@ struct NaiseLocalEditorView: View {
         .preferredColorScheme(.dark)
         .background(Color.black.ignoresSafeArea())
         .onAppear {
-            NaiseOrientation.lock(landscape: request.source.width > request.source.height)
+            NaiseOrientation.lock(landscape: source.width > source.height)
         }
         .task {
             if request.tool == .music && mix.songURL == nil {
@@ -328,16 +354,17 @@ struct NaiseLocalEditorView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                NaiseOrientation.lock(landscape: request.source.width > request.source.height)
+                NaiseOrientation.lock(landscape: source.width > source.height)
             } else if phase == .background { player.pause() }
         }
         .onChange(of: location.label) { _, label in
-            if let label { locationOverlay.value = label }
+            if let label, !busy { locationOverlay.value = label }
         }
         .onChange(of: location.error) { _, message in
             if let message { errorMessage = message }
         }
         .sheet(isPresented: $showSongLibrary) { songLibrarySheet }
+        .sheet(item: $shareItem) { item in NaiseShareSheet(url: item.url) }
         .alert("Location", isPresented: $showManualLocation) {
             TextField("Enter a place", text: $manualLocation)
             Button("Add") { locationOverlay.value = manualLocation.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -359,7 +386,7 @@ struct NaiseLocalEditorView: View {
         .foregroundStyle(.white)
         .tint(.white)
         .interactiveDismissDisabled(true)
-        .task(id: PreviewSettings(mix: mix, trim: trim)) { await refreshPreview() }
+        .task(id: PreviewSettings(sourceURL: source.url, mix: mix, trim: trim)) { await refreshPreview() }
         .task {
             while !Task.isCancelled {
                 if !scrubbing {
@@ -371,7 +398,7 @@ struct NaiseLocalEditorView: View {
             }
         }
         .onDisappear {
-            if !showSongLibrary {
+            if !showSongLibrary && shareItem == nil && activeAction == nil {
                 player.pause()
                 player.replaceCurrentItem(with: nil)
                 location.cancel()
@@ -381,7 +408,7 @@ struct NaiseLocalEditorView: View {
             guard let selected else { return }
             // Clearing the selection also permits choosing the same video again.
             audioVideoSelection = nil
-            guard !importing, !exporting else { return }
+            guard !busy else { return }
             importing = true
             importingVideoAudio = true
             Task { await importVideoSong(selected) }
@@ -390,8 +417,13 @@ struct NaiseLocalEditorView: View {
             Button("OK", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .confirmationDialog("Discard these edits?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard edits", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) {}
+            Button("Discard edits", role: .destructive) {
+                if let file = pendingVersion {
+                    pendingVersion = nil
+                    selectVersion(file)
+                } else { dismiss() }
+            }
+            Button("Keep editing", role: .cancel) { pendingVersion = nil }
         }
     }
 
@@ -422,7 +454,7 @@ struct NaiseLocalEditorView: View {
             ZStack {
                 preview(showPlaybackControls: false)
                     .frame(width: canvasSize.width, height: canvasSize.height)
-                    .allowsHitTesting(!exporting)
+                    .allowsHitTesting(!busy)
                 VStack(spacing: 8) {
                     header
                         .padding(.horizontal, 14)
@@ -462,13 +494,21 @@ struct NaiseLocalEditorView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicators(.visible)
-                .frame(maxHeight: min(wide ? 146 : 230, max(85, availableHeight - 170)))
+                .frame(maxHeight: min(wide ? 120 : 205, max(44, availableHeight - (wide ? 190 : 225))))
                 .frame(maxWidth: wide ? 440 : 560)
             }
             playbackBar
                 .frame(maxWidth: 1100)
-            toolbar
-                .frame(maxWidth: 650)
+            if wide {
+                HStack(spacing: 8) {
+                    toolbar
+                    outputActions.frame(maxWidth: 300)
+                }
+                .frame(maxWidth: 1100)
+            } else {
+                toolbar.frame(maxWidth: 650)
+                outputActions.frame(maxWidth: 650)
+            }
             if exporting { exportStatus }
         }
     }
@@ -508,11 +548,11 @@ struct NaiseLocalEditorView: View {
 
     private var header: some View {
         ZStack {
-            Text("Preview").font(.system(size: 19, weight: .semibold))
-                .shadow(color: .black.opacity(0.7), radius: 4)
+            versionMenu
             HStack {
                 Button {
                     editingText = false
+                    pendingVersion = nil
                     if changed { confirmDiscard = true } else { dismiss() }
                 } label: {
                     Image(systemName: "xmark")
@@ -522,14 +562,16 @@ struct NaiseLocalEditorView: View {
                         .overlay { Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1) }
                 }
                 .accessibilityLabel("Close preview")
-                .disabled(exporting || importing)
+                .disabled(busy)
                 Spacer()
                 Button("Done") {
                     if typingOnVideo {
                         editingText = false
                         return
                     }
-                    if changed { Task { await export() } } else { dismiss() }
+                    if changed { Task { await perform(.apply) } }
+                    else if tool != .preview { tool = .preview }
+                    else { dismiss() }
                 }
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.black)
@@ -537,11 +579,161 @@ struct NaiseLocalEditorView: View {
                 .frame(height: 44)
                 .background { Capsule().fill(theme.metalGradient) }
                 .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 1) }
-                .disabled(exporting || importing || (!ready && !typingOnVideo))
+                .disabled(busy || (!ready && !typingOnVideo) || location.loading)
             }
         }
         .buttonStyle(NaisePressStyle())
         .frame(height: 44)
+    }
+
+    private var versionMenu: some View {
+        Menu {
+            Section("\(source.dimensions) · \(source.rateLabel) · \(source.sizeLabel)") {
+                Text(source.color)
+            }
+            if let original = outputs.files[source.variant] {
+                Button { requestVersion(original) } label: {
+                    if source.url == original.url { Label("Optimized video", systemImage: "checkmark") }
+                    else { Text("Optimized video") }
+                }
+            }
+            if let edited = outputs.editedFiles[source.variant] {
+                Button { requestVersion(edited) } label: {
+                    if source.url == edited.url { Label("Edited video", systemImage: "checkmark") }
+                    else { Text("Edited video") }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("Preview").font(.system(size: 19, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.7), radius: 4)
+        }
+        .disabled(busy)
+        .accessibilityLabel("Preview video details and version")
+    }
+
+    private var outputActions: some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await perform(.save) }
+            } label: {
+                Label(activeAction == .save ? "Saving…" : saved ? "Saved" : "Save to Photos",
+                      systemImage: saved ? "checkmark" : "square.and.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .foregroundStyle(.black)
+                    .background { Capsule().fill(theme.metalGradient) }
+            }
+            .disabled(!readyForAction || saved)
+            .opacity(saved ? 0.75 : 1)
+
+            Button {
+                Task { await perform(.share) }
+            } label: {
+                Label(activeAction == .share ? "Opening…" : shareTitle,
+                      systemImage: "square.and.arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1) }
+            }
+            .disabled(!readyForAction)
+            .contextMenu {
+                if platform == "Instagram" {
+                    Button("Share via iOS Menu") { Task { await perform(.share, preferDirect: false) } }
+                        .disabled(!readyForAction)
+                }
+            }
+        }
+        .buttonStyle(NaisePressStyle())
+    }
+
+    private func requestVersion(_ file: NaiseLocalOutput) {
+        guard !busy, file.url != source.url else { return }
+        if changed {
+            pendingVersion = file
+            confirmDiscard = true
+        } else { selectVersion(file) }
+    }
+
+    private func selectVersion(_ file: NaiseLocalOutput) {
+        guard !busy, file.jobID == outputs.jobID,
+              NaiseLocalOutput.isReadableVideoFile(file.url) else {
+            errorMessage = "This video copy is no longer available."
+            return
+        }
+        if outputs.files[file.variant]?.url == file.url {
+            outputs.selectOriginal(file.variant)
+        } else if outputs.editedFiles[file.variant]?.url == file.url {
+            outputs.selectEdited(file.variant)
+        } else {
+            errorMessage = "This video copy has changed."
+            return
+        }
+        useOutput(file)
+    }
+
+    // A committed file becomes the new source. Reset only transient editor
+    // settings, never the song library or the original optimized video.
+    private func useOutput(_ file: NaiseLocalOutput) {
+        player.pause()
+        player.replaceCurrentItem(with: AVPlayerItem(url: file.url))
+        ready = false
+        source = file
+        mix = NaiseEditorMix()
+        trim = NaiseEditorTrim()
+        overlay = NaiseEditorText()
+        timeOverlay = NaiseEditorText.stamp(y: 0.71)
+        dateOverlay = NaiseEditorText.stamp(y: 0.76)
+        locationOverlay = NaiseEditorText.stamp(y: 0.81)
+        location.cancel()
+        songName = ""
+        songDuration = 0
+        waveform = []
+        position = 0
+        duration = 0
+        sourceDuration = 0
+        dragOrigin = nil
+        startScale = nil
+        startRotation = nil
+        tool = .preview
+        editingText = false
+    }
+
+    @MainActor private func perform(_ action: PreviewAction, preferDirect: Bool = true) async {
+        guard readyForAction else { return }
+        activeAction = action
+        editingText = false
+        player.pause()
+        defer { activeAction = nil }
+        do {
+            let file = try await commitEditsIfNeeded()
+            try Task.checkCancellation()
+            switch action {
+            case .apply: tool = .preview
+            case .save: try await onSave(file)
+            case .share:
+                let openedDirectly = try await onShare(file, preferDirect)
+                if !openedDirectly {
+                    guard outputs.selected?.url == file.url, scenePhase == .active else {
+                        throw naiseEditorError("Sharing was interrupted. Try again.")
+                    }
+                    shareItem = NaiseShareItem(url: file.url)
+                }
+            }
+        } catch is CancellationError {} catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func preview(showPlaybackControls: Bool = true) -> some View {
@@ -621,11 +813,11 @@ struct NaiseLocalEditorView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10).padding(.vertical, 4)
         .background(.black.opacity(0.65), in: Capsule())
-        .disabled(!ready || exporting)
+        .disabled(!ready || busy)
     }
 
     private func beginTyping() {
-        guard tool == .text, !exporting, !importing else { return }
+        guard tool == .text, !busy else { return }
         player.pause()
         editingText = true
     }
@@ -698,7 +890,7 @@ struct NaiseLocalEditorView: View {
         .padding(5)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.28), lineWidth: 1) }
-        .disabled(exporting || importing)
+        .disabled(busy)
     }
 
     @ViewBuilder private var controls: some View {
@@ -815,10 +1007,10 @@ struct NaiseLocalEditorView: View {
         }
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .disabled(exporting || importing)
+        .disabled(busy)
     }
 
-    private var trimMinimum: Double { min(sourceDuration, max(0.10, 1 / max(1, request.source.frameRate))) }
+    private var trimMinimum: Double { min(sourceDuration, max(0.10, 1 / max(1, source.frameRate))) }
 
     private var trimControls: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -907,7 +1099,7 @@ struct NaiseLocalEditorView: View {
                     }.buttonStyle(.plain)
                     videoAudioPicker
                 }
-                .disabled(importing || exporting)
+                .disabled(busy)
                 .padding(.horizontal, 14)
                 Picker("Filter", selection: $libraryFilter) {
                     Text("Recent").tag("Recent")
@@ -1009,7 +1201,7 @@ struct NaiseLocalEditorView: View {
     }
 
     @MainActor private func chooseSavedSong(_ song: NaiseSavedSong) async {
-        guard !exporting, !importing else { return }
+        guard !busy else { return }
         importing = true
         defer { importing = false }
         do {
@@ -1085,7 +1277,7 @@ struct NaiseLocalEditorView: View {
     }
 
     private func togglePlayback() {
-        guard ready else { return }
+        guard ready, !busy else { return }
         if player.timeControlStatus == .playing { player.pause() }
         else {
             if position >= duration - 0.1 { player.seek(to: .zero) }
@@ -1097,11 +1289,11 @@ struct NaiseLocalEditorView: View {
         do {
             // Debounce slider drags, keeping the current video playhead and playback state.
             try await Task.sleep(for: .milliseconds(160))
-            let snapshot = PreviewSettings(mix: mix, trim: trim)
-            let built = try await NaiseLocalVideoExporter.compose(sourceURL: request.source.url, mix: snapshot.mix,
-                                                                 trim: snapshot.trim, frameRate: request.source.frameRate)
+            let snapshot = PreviewSettings(sourceURL: source.url, mix: mix, trim: trim)
+            let built = try await NaiseLocalVideoExporter.compose(sourceURL: source.url, mix: snapshot.mix,
+                                                                 trim: snapshot.trim, frameRate: source.frameRate)
             try Task.checkCancellation()
-            guard snapshot == PreviewSettings(mix: mix, trim: trim) else { return }
+            guard snapshot == PreviewSettings(sourceURL: source.url, mix: mix, trim: trim) else { return }
             let time = player.currentTime().seconds
             let resume = player.timeControlStatus == .playing
             let item = AVPlayerItem(asset: built.composition)
@@ -1112,16 +1304,16 @@ struct NaiseLocalEditorView: View {
             if time.isFinite, time > 0 {
                 await player.seek(to: CMTime(seconds: min(time, duration), preferredTimescale: 600))
             }
-            guard !Task.isCancelled, snapshot == PreviewSettings(mix: mix, trim: trim) else { return }
+            guard !Task.isCancelled, snapshot == PreviewSettings(sourceURL: source.url, mix: mix, trim: trim) else { return }
             ready = true
-            if resume && !exporting { player.play() }
+            if resume && !busy { player.play() }
         } catch is CancellationError {} catch {
             if !Task.isCancelled { ready = false; player.pause(); errorMessage = error.localizedDescription }
         }
     }
 
     @MainActor private func importSong(_ result: Result<[URL], Error>) async {
-        guard !importing, !exporting else { return }
+        guard !busy else { return }
         importing = true
         defer { importing = false }
         var temp: URL?
@@ -1216,41 +1408,45 @@ struct NaiseLocalEditorView: View {
         waveform = []
     }
 
-    @MainActor private func export() async {
-        guard !exporting, !importing, ready, changed else { return }
+    @MainActor private func commitEditsIfNeeded() async throws -> NaiseLocalOutput {
+        guard outputs.selected?.url == source.url else { throw naiseEditorError("Result has changed. Original kept.") }
+        guard changed else { return source }
+        guard !exporting, !importing, ready else { throw naiseEditorError("Preview is not ready.") }
         exporting = true
         player.pause()
         progress = 0.08
         defer { exporting = false }
         var temp: URL?
         do {
-            let url = try await NaiseLocalVideoExporter.export(source: request.source, mix: mix, overlays: overlays,
+            let url = try await NaiseLocalVideoExporter.export(source: source, mix: mix, overlays: overlays,
                                                                trim: trim, maxBytes: request.maxBytes) { value in
                 progress = value
             }
             temp = url
-            let file = try await NaiseLocalOutput.inspect(url, job: request.source.jobID, variant: request.source.variant)
-            guard request.source.frameRate > 0, file.frameRate > 0,
-                  file.width == request.source.width, file.height == request.source.height,
-                  NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: Int(request.source.frameRate.rounded())) else {
+            let file = try await NaiseLocalOutput.inspect(url, job: source.jobID, variant: source.variant)
+            guard source.frameRate > 0, file.frameRate > 0,
+                  file.width == source.width, file.height == source.height,
+                  NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: Int(source.frameRate.rounded())) else {
                 throw naiseEditorError("Edited video did not preserve the original resolution or frame rate. Original kept.")
             }
-            if request.source.color.contains("HDR"),
-               (!request.source.color.contains("10-bit") || file.color != request.source.color) {
+            if source.color.contains("HDR"),
+               (!source.color.contains("10-bit") || file.color != source.color) {
                 throw naiseEditorError("HDR could not be verified after editing. Original kept.")
             }
-            if request.source.color == "SDR", file.color.contains("HDR") {
+            if source.color == "SDR", file.color.contains("HDR") {
                 throw naiseEditorError("Unexpected HDR conversion. Original kept.")
             }
             if let limit = request.maxBytes, file.bytes > limit {
                 throw naiseEditorError("Edited video exceeds the selected platform size limit. Original kept. Try a shorter or smaller input.")
             }
-            guard onApply(file) else { throw naiseEditorError("Result has changed. Original kept.") }
+            try Task.checkCancellation()
+            guard onApply(file, source) else { throw naiseEditorError("Result has changed. Original kept.") }
             temp = nil
-            dismiss()
+            useOutput(file)
+            return file
         } catch {
             if let temp { try? FileManager.default.removeItem(at: temp) }
-            errorMessage = error.localizedDescription
+            throw error
         }
     }
 }

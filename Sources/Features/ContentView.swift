@@ -561,8 +561,8 @@ struct NaiseClipInfo {
         }.value
     }
 }
-private struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
-private struct NaiseShareSheet: UIViewControllerRepresentable {
+struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
+struct NaiseShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -1014,30 +1014,21 @@ struct ContentView: View {
     @State private var confirmingClearCache = false
     @State private var clearingCache = false
     @State private var cacheStatus: String?
-    @State private var pendingShareJob = ""
     @State private var pendingPreviewJob = ""
-    @State private var automaticPreviewPresented = false
-    @State private var platformSharePrompt = false
-    @State private var shareItem: NaiseShareItem?
     @State private var directShareInProgress = false
     @State private var isSavingToPhotos = false
-    @State private var player: AVPlayer?
     @State private var activeTask: Task<Void, Never>?
     @State private var showInfo = false
-    @State private var showResultPlayer = false
     @State private var editorRequest: NaiseEditorRequest?
     @State private var split: CGFloat = 0.5
-    @State private var chartDrawn: CGFloat = 0
     @State private var badgePop = false
     @State private var sparklePulse = false
     @State private var revealedPage = -1
-    @State private var previewPortrait = true
-    @State private var showFullscreen = false
 
     // Use the imported video's displayed orientation, not the phone position
     // or the manually selected preview ratio. Home remains portrait.
     private var pageLandscape: Bool {
-        (page == 1 || page == 2) && inputURL != nil &&
+        page == 1 && inputURL != nil &&
         clip.height > 0 && clip.width > clip.height
     }
 
@@ -1070,13 +1061,12 @@ struct ContentView: View {
                     case 1: enhanceScreen(wide: geo.size.width > geo.size.height,
                                           availableHeight: max(0, geo.size.height - 18),
                                           availableWidth: max(0, geo.size.width - 32))
-                    case 2: resultScreen(wide: geo.size.width > geo.size.height, availableHeight: geo.size.height)
                     default: homeScreen(availableHeight: max(0, geo.size.height - 18))
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, page == 2 ? 14 : 10)
+                .padding(.bottom, 10)
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
             .id(page)
@@ -1092,11 +1082,8 @@ struct ContentView: View {
         .onChange(of: automaticPreviewAvailable, initial: true) { _, available in
             if available { presentCompletedPreview() }
         }
-        .onChange(of: platformShareAvailable, initial: true) { _, available in
-            if available { offerPendingPlatformShare() }
-        }
         .onChange(of: pageLandscape, initial: true) { _, landscape in
-            guard !showFullscreen, editorRequest == nil else { return }
+            guard editorRequest == nil else { return }
             NaiseOrientation.lock(landscape: landscape)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -1109,17 +1096,16 @@ struct ContentView: View {
                    Date().timeIntervalSince(left) >= 30 * 60,
                    page == 0, !processing, !importingVideo, !clearingCache,
                    !settings, !showPremium, !showVideoPicker, !isSavingToPhotos,
-                   !showFullscreen, !showResultPlayer, !directShareInProgress,
-                   editorRequest == nil, shareItem == nil, failure == nil {
+                   !directShareInProgress, editorRequest == nil, failure == nil {
                     NotificationCenter.default.post(name: .naiseReplayWelcome, object: nil)
                 }
                 lastBackgroundedAt = nil
             }
-            guard phase == .active, !showFullscreen, editorRequest == nil else { return }
+            guard phase == .active, editorRequest == nil else { return }
             NaiseOrientation.lock(landscape: pageLandscape)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if page != 2 { navigationBar }
+            navigationBar
         }
         .background { appBackground.ignoresSafeArea() }
         .overlay {
@@ -1185,33 +1171,24 @@ struct ContentView: View {
                     NaiseLaunchWelcome { showCacheWelcome = false }
                 }
         }
-        .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
         .fullScreenCover(item: $editorRequest, onDismiss: {
             NaiseOrientation.lock(landscape: pageLandscape)
-            automaticPreviewPresented = false
         }) { request in
-            NaiseLocalEditorView(request: request) { edited in
-                // The original server download remains available; all Result actions
-                // switch to the exact inspected edited file only after a successful export.
-                let previous = outputs.editedFiles[edited.variant]?.url
-                let accepted = outputs.acceptEdited(edited, replacing: request.source)
-                if accepted, let previous, previous != edited.url { NaiseTemporaryFiles.remove(previous) }
-                return accepted
-            }
-        }
-        .fullScreenCover(isPresented: $showFullscreen, onDismiss: {
-            NaiseOrientation.lock(landscape: pageLandscape)
-        }) {
-            if let player {
-                NaiseFullscreenPlayer(player: player, startLandscape: !previewPortrait)
-            }
-        }
-        .sheet(isPresented: $showResultPlayer) {
-            if let player {
-                VideoPlayer(player: player)
-                    .background(Color.black)
-                    .presentationDetents([.large])
-            }
+            NaiseLocalEditorView(
+                request: request, outputs: $outputs, platform: resultPlatform,
+                onApply: { edited, source in
+                    let previous = outputs.editedFiles[edited.variant]?.url
+                    let accepted = outputs.acceptEdited(edited, replacing: source)
+                    if accepted, let previous, previous != edited.url {
+                        NaiseTemporaryFiles.remove(previous)
+                    }
+                    return accepted
+                },
+                onSave: { file in try await saveToPhotos(file) },
+                onShare: { file, preferDirect in
+                    try await sharePreviewOutput(file, preferDirect: preferDirect)
+                }
+            )
         }
         .alert("Naise+", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) { failure = nil }
@@ -1241,7 +1218,7 @@ struct ContentView: View {
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
     private var seasonalMotionAllowed: Bool {
         !importingVideo && !isSavingToPhotos && !clearingCache &&
-            !directShareInProgress && !settings && !showPremium && !showFullscreen && !showResultPlayer &&
+            !directShareInProgress && !settings && !showPremium &&
             editorRequest == nil
     }
 
@@ -1322,7 +1299,7 @@ struct ContentView: View {
         ZStack {
             Text(title).font(.system(size: 20, weight: .semibold))
             HStack {
-                navCircle("chevron.left") { page = page == 2 ? 1 : 0 }
+                navCircle("chevron.left") { page = 0 }
                 Spacer()
                 if showsSettings {
                     navCircle("ellipsis") { settings = true }
@@ -1351,7 +1328,17 @@ struct ContentView: View {
             .buttonStyle(NaisePressStyle())
             .accessibilityLabel("Enhance")
             Spacer(minLength: 0)
-            navItem("square.stack.3d.up", "Library", 2)
+            Button { openLatestPreview() } label: {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 21, weight: .regular))
+                    .foregroundStyle(secondary)
+                    .frame(width: 52, height: 52)
+                    .background { naiseRoundFill(theme) }
+            }
+            .buttonStyle(NaisePressStyle())
+            .accessibilityLabel("Preview latest video")
+            .disabled(!resultPresentationAvailable)
+            .opacity(resultPresentationAvailable ? 1 : 0.42)
         }
         .padding(.horizontal, 18)
         .frame(height: 72)
@@ -1897,413 +1884,13 @@ struct ContentView: View {
         .frame(height: 56)
     }
 
-    // MARK: Result (only real values: resolution, FPS, file size)
-    private var scaleGain: Double {
-        let source = Double(min(clip.width, clip.height))
-        guard source > 0, let file = outputs.selected else { return 0 }
-        return Double(min(file.width, file.height)) / source
-    }
-
-    private func statusCard(done: Bool, saved: Bool) -> some View {
-        let title = saved ? "Video Saved Successfully" : done ? "Video Enhanced Successfully" : processing ? "Enhancing Your Video" : "No enhanced video yet"
-        let subtitle: String
-        if outputs.selected != nil {
-            subtitle = saved ? "Video saved to Photos." : "Video ready to save or share."
-        } else {
-            subtitle = processing ? "Processing \(progress)% · \(stage)" : "Your result will appear here after export."
-        }
-        return surface(radius: 28) {
-            VStack(spacing: 7) {
-                ZStack {
-                    glass(Circle(), strong: true).frame(width: 68, height: 68)
-                    Image(systemName: done ? "checkmark" : "clock")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundStyle(accent)
-                    Image(systemName: "sparkle").font(.system(size: 11, weight: .bold)).foregroundStyle(secondary)
-                        .offset(x: -48, y: 10).opacity(sparklePulse ? 1 : 0.3).scaleEffect(sparklePulse ? 1.1 : 0.8)
-                    Image(systemName: "sparkle").font(.system(size: 9, weight: .bold)).foregroundStyle(secondary)
-                        .offset(x: 46, y: -26).opacity(sparklePulse ? 0.3 : 1).scaleEffect(sparklePulse ? 0.8 : 1.1)
-                }
-                .scaleEffect(badgePop ? 1 : 0.6)
-                .opacity(badgePop ? 1 : 0)
-                .onAppear {
-                    badgePop = false
-                    withAnimation(.spring(response: 0.5, dampingFraction: 0.55)) { badgePop = true }
-                    withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { sparklePulse = true }
-                }
-                Text(title).font(.system(size: 20, weight: .semibold)).tracking(-0.35).multilineTextAlignment(.center)
-                Text(subtitle).font(.system(size: 14)).foregroundStyle(secondary).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .padding(.horizontal, 16)
-        }
-    }
-
-    @ViewBuilder
-    private func qualityValue(active: Bool) -> some View {
-        if active {
-            (Text(String(format: "%.1f", scaleGain)).font(.system(size: 34, weight: .semibold))
-                + Text("×").font(.system(size: 26, weight: .semibold)))
-                .lineLimit(1)
-                .fixedSize()
-        } else {
-            Text("—").font(.system(size: 34, weight: .semibold))
-        }
-    }
-
-    private func qualityCard(done: Bool) -> some View {
-        let active = done && scaleGain > 0
-        let badge = String(format: "%+.0f%%", (scaleGain - 1) * 100)
-        return surface(radius: 24) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "chart.bar.fill").font(.system(size: 16))
-                    Text("Resolution Change").font(.system(size: 15, weight: .semibold))
-                }
-                HStack(alignment: .bottom, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        qualityValue(active: active)
-                        Text("Short edge")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(theme.selText)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(theme.selFill))
-                    }
-                    qualityChart(active: active, badge: badge)
-                        .accessibilityLabel("Short-edge change")
-                        .accessibilityValue(active ? badge : "Unavailable")
-                }
-            }
-            .padding(14)
-        }
-    }
-
-    private func resultTile(symbol: String, value: String, caption: String, small: String? = nil) -> some View {
-        surface(radius: 20) {
-            VStack(spacing: 1) {
-                Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(secondary).frame(height: 22)
-                Text(value).font(.system(size: 19, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6).frame(height: 26)
-                Text(caption).font(.system(size: 13)).foregroundStyle(secondary).frame(height: 18)
-                if let small {
-                    Text(small).font(.system(size: 11)).foregroundStyle(secondary)
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                }
-            }
-            .padding(.top, 12)
-            .frame(maxWidth: .infinity)
-            .frame(height: 94, alignment: .top)
-            .padding(.horizontal, 4)
-        }
-    }
-
-    private func validateResultAction(_ file: NaiseLocalOutput) -> Bool {
-        guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else { return false }
-        guard NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: resultFPS),
-              let size = try? FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? NSNumber,
-              NaiseLocalOutput.exportSizeAllowed(size.int64Value, platform: resultPlatform, variant: file.variant) else {
-            failure = "Video no longer meets the selected export settings."
-            return false
-        }
-        outputs.select(file.variant)
-        guard NaiseLocalOutput.isReadableVideoFile(file.url) else {
-            failure = "This copy can’t be opened. Try again or choose another available output."
-            return false
-        }
-        return true
-    }
-
-    private func resultFileRow(_ file: NaiseLocalOutput?) -> some View {
-        surface(radius: 20) {
-            HStack(spacing: 12) {
-                Button {
-                    guard let file, validateResultAction(file) else { return }
-                    player = AVPlayer(url: file.url)
-                    showResultPlayer = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: file == nil ? "film" : "play.rectangle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(accent)
-                            .frame(width: 88, height: 52)
-                            .background(inactiveFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(file?.variant.rawValue ?? "My Video (Enhanced).mp4")
-                                .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" }
-                                 ?? "Process a clip to enable sharing")
-                                .font(.system(size: 13))
-                                .foregroundStyle(secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        Spacer(minLength: 0)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(file == nil)
-
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 68)
-        }
-    }
-
-    private func openFullscreen(_ file: NaiseLocalOutput) {
-        guard validateResultAction(file), !isSavingToPhotos, editorRequest == nil else { return }
-        player?.pause()
-        editorRequest = NaiseEditorRequest(source: file, tool: .preview,
-                                          maxBytes: NaiseSocialPolicy.maxBytes[resultPlatform])
-    }
-
-    private func resultPreview(_ file: NaiseLocalOutput?) -> some View {
-        GeometryReader { g in
-            let ratio: CGFloat = previewPortrait ? 9.0 / 16.0 : 16.0 / 9.0
-            let w = max(1, min(g.size.width - 8, (g.size.height - 8) * ratio))
-            let h = w / ratio
-            ZStack {
-                if let file, let player {
-                    VideoPlayer(player: player)
-                        .frame(width: w, height: h)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .id(file.url)
-                    HStack(spacing: 2) {
-                        ForEach([true, false], id: \.self) { portrait in
-                            Button { previewPortrait = portrait } label: {
-                                Text(portrait ? "9:16" : "16:9")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(previewPortrait == portrait ? Color.black : Color.white)
-                                    .padding(.horizontal, 11)
-                                    .frame(height: 28)
-                                    .background(previewPortrait == portrait ? Color.white : Color.clear, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(3)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(12)
-                    Button { openFullscreen(file) } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(NaisePressStyle())
-                    .accessibilityLabel("Full screen")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(12)
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "play.rectangle.on.rectangle")
-                            .font(.system(size: 34, weight: .light))
-                            .foregroundStyle(secondary)
-                        Text("No result yet").font(.system(size: 15, weight: .semibold))
-                        Text("Process a clip in Enhance to preview it here.")
-                            .font(.system(size: 13)).foregroundStyle(secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                }
-            }
-            .frame(width: g.size.width, height: g.size.height)
-            .background {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(Color.black.opacity(dark ? 0.55 : 0.85))
-                    .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(theme.cardStrokeBottom, lineWidth: 1) }
-            }
-        }
-        .frame(minHeight: 220, maxHeight: .infinity)
-    }
-
-    private func resultScreen(wide: Bool, availableHeight: CGFloat) -> some View {
-        let file = outputs.selected
-        let saved = file.map { outputs.saved.contains($0.url) } ?? false
-
-        return VStack(spacing: 10) {
-            header("Result").naiseReveal(revealed, 0)
-            if processing {
-                HStack {
-                    Text("\(stage) · \(progress)%").font(.caption).foregroundStyle(secondary)
-                    Spacer()
-                    Button { cancelCurrentExport() } label: { Text(cancellingExport ? "Cancelling…" : "Cancel") }
-                        .font(.caption.weight(.semibold)).disabled(cancellingExport)
-                }
-            }
-            if wide {
-                HStack(alignment: .top, spacing: 10) {
-                    resultPreview(file)
-                        .frame(height: max(220, availableHeight - 80))
-                        .naiseReveal(revealed, 1)
-                    VStack(spacing: 10) {
-                        resultEditorTools(file)
-                        resultDetails(file)
-                        resultActions(file, saved: saved)
-                        resultNavigation
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            } else {
-                resultPreview(file)
-                    .frame(height: max(220, availableHeight - 280))
-                    .naiseReveal(revealed, 1)
-                resultEditorTools(file)
-                resultDetails(file)
-                resultActions(file, saved: saved)
-                resultNavigation
-            }
-        }
-        .disabled(directShareInProgress)
-        .onChange(of: file?.url, initial: true) { _, _ in
-            player?.pause()
-            if let file {
-                previewPortrait = file.height >= file.width
-                player = AVPlayer(url: file.url)
-            } else {
-                player = nil
-            }
-        }
-        .onDisappear { player?.pause() }
-    }
-
-    private func resultEditorTools(_ file: NaiseLocalOutput?) -> some View {
-        surface(radius: 17) {
-            HStack(spacing: 0) {
-                ForEach(NaiseEditorTool.editingTools) { tool in
-                    if tool != .text { Divider().frame(height: 30) }
-                    Button {
-                        guard let file, validateResultAction(file), !isSavingToPhotos else { return }
-                        player?.pause()
-                        let limit = NaiseSocialPolicy.maxBytes[resultPlatform]
-                        editorRequest = NaiseEditorRequest(source: file, tool: tool, maxBytes: limit)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: tool.symbol).font(.system(size: 19, weight: .medium))
-                            Text(tool.rawValue).font(.system(size: 10, weight: .medium))
-                                .lineLimit(1).minimumScaleFactor(0.72)
-                        }
-                        .frame(maxWidth: .infinity).frame(height: 54)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(file == nil || isSavingToPhotos)
-                }
-            }.padding(.horizontal, 6)
-        }
-    }
-
-    private func resultDetails(_ file: NaiseLocalOutput?) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(file.map { outputs.isEdited($0) ? "\($0.variant.rawValue) · Edited" : $0.variant.rawValue } ?? "No result")
-                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(file.map { "\($0.dimensions) · \($0.rateLabel) · \($0.sizeLabel)" } ?? "Process a clip to enable sharing")
-                    .font(.system(size: 11.5)).foregroundStyle(secondary)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                if let file {
-                    Text(file.color)
-                        .font(.system(size: 10.5)).foregroundStyle(secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            Menu {
-                ForEach([NaiseVariant.master], id: \.self) { variant in
-                    if let original = outputs.files[variant] {
-                        Button { outputs.selectOriginal(variant) } label: {
-                            if file?.url == original.url { Label(variant.rawValue, systemImage: "checkmark") }
-                            else { Text(variant.rawValue) }
-                        }
-                    }
-                    if let edited = outputs.editedFiles[variant] {
-                        Button { outputs.selectEdited(variant) } label: {
-                            if file?.url == edited.url { Label(variant.rawValue + " · Edited", systemImage: "checkmark") }
-                            else { Text(variant.rawValue + " · Edited") }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "rectangle.stack")
-                    .font(.system(size: 18)).frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Choose original or edited output")
-            .disabled(file == nil || isSavingToPhotos)
-        }
-        .padding(.horizontal, 5)
-        .naiseReveal(revealed, 2)
-    }
-
-    private func resultActions(_ file: NaiseLocalOutput?, saved: Bool) -> some View {
-        HStack(spacing: 10) {
-            metalButton(
-                isSavingToPhotos ? "Saving…" : saved ? "Saved to Photos" : "Save to Photos",
-                symbol: "square.and.arrow.down"
-            ) {
-                guard let file, validateResultAction(file) else { return }
-                Task { await saveToPhotos(file.url) }
-            }
-            .disabled(file == nil || saved || isSavingToPhotos)
-            .opacity(saved ? 0.55 : 1)
-
-            Button {
-                shareSelectedOutput()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 17, weight: .medium))
-                    Text(directShareInProgress ? "Opening…" : platformShareTitle)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background { glass(RoundedRectangle(cornerRadius: 17)) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(platformShareTitle)
-            .disabled(file == nil || processing || isSavingToPhotos || clearingCache || directShareInProgress)
-            .contextMenu {
-                if resultPlatform == "Instagram" {
-                    Button { shareSelectedOutput(preferDirect: false) } label: {
-                        Label("Share via iOS Menu", systemImage: "square.and.arrow.up")
-                    }
-                }
-            }
-            .confirmationDialog(
-                "Ready for \(resultPlatform)?",
-                isPresented: $platformSharePrompt,
-                titleVisibility: .visible
-            ) {
-                Button(platformShareTitle) { shareSelectedOutput() }
-                if resultPlatform == "Instagram" {
-                    Button("Share via iOS Menu") { shareSelectedOutput(preferDirect: false) }
-                }
-                Button("Continue Editing", role: .cancel) {}
-            } message: {
-                Text(resultPlatform == "Instagram"
-                     ? "Open Instagram Stories with a compatible video. If unavailable, use the iOS share menu or save to Photos."
-                     : "Select \(resultPlatform) in the iOS share menu. If it isn't available, save the video to Photos and post from the app.")
-            }
-        }
-        .naiseReveal(revealed, 3)
-    }
-
-    private var platformShareTitle: String {
-        NaiseSocialPolicy.shareTitle(for: resultPlatform)
-    }
-
-    // Share and automatic preview are mutually exclusive. Wait for the app to
-    // be active and other presentations to have closed before opening either.
+    // MARK: Fullscreen result — the only presentation of an enhanced video.
     private var resultPresentationAvailable: Bool {
         outputs.selected != nil && NaiseSocialPolicy.platforms.contains(resultPlatform) &&
-        page == 2 && scenePhase == .active && !processing && !settings && !clearingCache &&
-        !isSavingToPhotos && !showVideoPicker && !showFullscreen && !showResultPlayer &&
-        !showPremium && !showCacheWelcome && !confirmingClearCache &&
-        editorRequest == nil && shareItem == nil && !directShareInProgress && failure == nil && !showInfo &&
-        !platformSharePrompt && !automaticPreviewPresented
+        scenePhase == .active && !processing && !importingVideo && !settings && !clearingCache &&
+        !isSavingToPhotos && !showVideoPicker && !showPremium && !showCacheWelcome &&
+        !confirmingClearCache && editorRequest == nil && !directShareInProgress &&
+        failure == nil && !showInfo
     }
 
     private var automaticPreviewAvailable: Bool {
@@ -2313,171 +1900,73 @@ struct ContentView: View {
 
     @MainActor
     private func presentCompletedPreview() {
-        guard automaticPreviewAvailable, let file = outputs.selected else { return }
-        // Consume once per completed export, including background completion.
-        // The existing editor supplies aspect-fit playback and all six tools.
-        automaticPreviewPresented = true
+        guard automaticPreviewAvailable else { return }
+        openLatestPreview()
+    }
+
+    @MainActor
+    private func openLatestPreview() {
+        guard resultPresentationAvailable, let file = outputs.selected else { return }
         pendingPreviewJob = ""
-        guard validateResultAction(file) else {
-            automaticPreviewPresented = false
-            pendingShareJob = ""
-            return
+        do {
+            try validatePreviewFile(file)
+            editorRequest = NaiseEditorRequest(source: file, tool: .preview,
+                                              maxBytes: NaiseSocialPolicy.maxBytes[resultPlatform])
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func previewError(_ message: String) -> NSError {
+        NSError(domain: "Naise+", code: 422, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func validatePreviewFile(_ file: NaiseLocalOutput) throws {
+        guard outputs.jobID == file.jobID, outputs.selected?.url == file.url else {
+            throw previewError("The selected video has changed.")
         }
-        player?.pause()
-        editorRequest = NaiseEditorRequest(source: file, tool: .preview,
-                                          maxBytes: NaiseSocialPolicy.maxBytes[resultPlatform])
+        guard file.url.isFileURL, NaiseSocialPolicy.matchesFrameRate(file.frameRate, selected: resultFPS),
+              let size = try? FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? NSNumber,
+              NaiseLocalOutput.exportSizeAllowed(size.int64Value, platform: resultPlatform, variant: file.variant),
+              NaiseLocalOutput.isReadableVideoFile(file.url) else {
+            throw previewError("Video no longer meets the selected export settings or cannot be opened.")
+        }
     }
 
-    private var platformShareAvailable: Bool {
-        pendingPreviewJob.isEmpty && !pendingShareJob.isEmpty &&
-        pendingShareJob == outputs.jobID && resultPresentationAvailable
-    }
-
+    // Return true only if a documented native handoff opened. False lets the
+    // fullscreen editor present its own iOS share sheet for the exact file.
     @MainActor
-    private func offerPendingPlatformShare() {
-        guard platformShareAvailable else { return }
-        // Offer sharing only after the automatic fullscreen preview has dismissed.
-        pendingShareJob = ""
-        platformSharePrompt = true
-    }
-
-    @MainActor
-    private func shareSelectedOutput(preferDirect: Bool = true) {
+    private func sharePreviewOutput(_ file: NaiseLocalOutput, preferDirect: Bool) async throws -> Bool {
         guard !processing, !clearingCache, !isSavingToPhotos, !directShareInProgress,
-              shareItem == nil, let file = outputs.selected,
-              validateResultAction(file) else { return }
-        pendingShareJob = ""
-        platformSharePrompt = false
-        player?.pause()
-
-        guard preferDirect, let destination = NaiseInstagramStory.destination(for: resultPlatform),
-              UIApplication.shared.canOpenURL(destination) else {
-            // Other platforms, and missing Instagram, retain the native share
-            // menu. No unsupported URL scheme or automatic posting.
-            shareItem = NaiseShareItem(url: file.url)
-            return
+              let requestID = editorRequest?.id, scenePhase == .active else {
+            throw previewError("Sharing is not available right now. Try again.")
         }
+        try validatePreviewFile(file)
+        let selectedPlatform = resultPlatform
+        guard preferDirect, let destination = NaiseInstagramStory.destination(for: selectedPlatform),
+              UIApplication.shared.canOpenURL(destination) else { return false }
 
         directShareInProgress = true
-        Task { @MainActor in
-            defer { directShareInProgress = false }
-            let data = await NaiseInstagramStory.videoData(for: file)
-
-            // Preparation suspends. Re-check identity and activity before handing
-            // a user's video to another app or presenting the fallback.
-            guard !Task.isCancelled, page == 2, scenePhase == .active,
-                  resultPlatform == "Instagram", !processing, !clearingCache,
-                  !isSavingToPhotos, editorRequest == nil, !settings,
-                  shareItem == nil, outputs.jobID == file.jobID,
-                  outputs.selected?.url == file.url, validateResultAction(file)
-            else { return }
-
-            guard let data else {
-                shareItem = NaiseShareItem(url: file.url)
-                return
-            }
-            let board = UIPasteboard.general
-            board.setItems([[NaiseInstagramStory.videoKey: data]], options: [
-                .expirationDate: Date().addingTimeInterval(300),
-                .localOnly: true
-            ])
-            let change = board.changeCount
-            let opened = await UIApplication.shared.open(destination, options: [:])
-            if !opened {
-                // Don't clear clipboard content that changed during the handoff.
-                if board.changeCount == change { board.items = [] }
-                if scenePhase == .active, page == 2, outputs.jobID == file.jobID,
-                   outputs.selected?.url == file.url, validateResultAction(file) {
-                    shareItem = NaiseShareItem(url: file.url)
-                }
-            }
-            // A successful open only means Instagram received the handoff request.
-            // The user always completes (or cancels) the post in Instagram.
+        defer { directShareInProgress = false }
+        let data = await NaiseInstagramStory.videoData(for: file)
+        try Task.checkCancellation()
+        guard editorRequest?.id == requestID, scenePhase == .active, resultPlatform == selectedPlatform,
+              !processing, !clearingCache, !isSavingToPhotos else {
+            throw previewError("Sharing was interrupted. Try again from the preview.")
         }
-    }
-
-    private var resultNavigation: some View {
-        HStack(spacing: 20) {
-            Button { page = 0 } label: {
-                Label("Home", systemImage: "house").font(.system(size: 12, weight: .medium))
-            }
-            Spacer()
-            Button { page = 1 } label: {
-                Label("Enhance", systemImage: "sparkles").font(.system(size: 12, weight: .medium))
-            }
+        try validatePreviewFile(file)
+        guard let data else { return false }
+        let board = UIPasteboard.general
+        board.setItems([[NaiseInstagramStory.videoKey: data]], options: [
+            .expirationDate: Date().addingTimeInterval(300), .localOnly: true
+        ])
+        let change = board.changeCount
+        let opened = await UIApplication.shared.open(destination, options: [:])
+        if opened { return true }
+        if board.changeCount == change { board.items = [] }
+        guard editorRequest?.id == requestID, scenePhase == .active else {
+            throw previewError("Sharing was interrupted. Try again.")
         }
-        .foregroundStyle(secondary)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
-        .frame(height: 25)
-    }
-
-    private func chartCurve(_ sx: CGFloat, _ sy: CGFloat) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: 4 * sx, y: 52 * sy))
-        p.addCurve(to: CGPoint(x: 80 * sx, y: 44 * sy), control1: CGPoint(x: 30 * sx, y: 50 * sy), control2: CGPoint(x: 50 * sx, y: 48 * sy))
-        p.addCurve(to: CGPoint(x: 150 * sx, y: 28 * sy), control1: CGPoint(x: 110 * sx, y: 40 * sy), control2: CGPoint(x: 120 * sx, y: 40 * sy))
-        p.addCurve(to: CGPoint(x: 174 * sx, y: 12 * sy), control1: CGPoint(x: 162 * sx, y: 22 * sy), control2: CGPoint(x: 168 * sx, y: 14 * sy))
-        if scaleGain > 0 && scaleGain < 1 {
-            return p.applying(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 64 * sy))
-        }
-        if scaleGain == 1 {
-            var level = Path()
-            level.move(to: CGPoint(x: 4 * sx, y: 32 * sy))
-            level.addLine(to: CGPoint(x: 174 * sx, y: 32 * sy))
-            return level
-        }
-        return p
-    }
-
-    private func chartArea(_ sx: CGFloat, _ sy: CGFloat) -> Path {
-        var p = chartCurve(sx, sy)
-        p.addLine(to: CGPoint(x: 174 * sx, y: 64 * sy))
-        p.addLine(to: CGPoint(x: 4 * sx, y: 64 * sy))
-        p.closeSubpath()
-        return p
-    }
-
-    private func qualityChart(active: Bool, badge: String) -> some View {
-        let line = active ? AnyShapeStyle(ink) : AnyShapeStyle(Color.gray.opacity(0.4))
-        return GeometryReader { geo in
-            let sx = geo.size.width / 180
-            let sy = geo.size.height / 64
-            let curve = chartCurve(sx, sy)
-            let area = chartArea(sx, sy)
-            ZStack(alignment: .topLeading) {
-                ForEach([16, 32, 48], id: \.self) { y in
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: CGFloat(y) * sy))
-                        p.addLine(to: CGPoint(x: geo.size.width, y: CGFloat(y) * sy))
-                    }.stroke(ink.opacity(0.12), lineWidth: 0.6)
-                }
-                area.fill(LinearGradient(colors: [ink.opacity(active ? 0.18 : 0.08), Color.clear], startPoint: .top, endPoint: .bottom))
-                curve.trim(from: 0, to: active ? chartDrawn : 1)
-                    .stroke(line, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                if active {
-                    Circle().fill(ink).frame(width: 7, height: 7)
-                        .position(curve.currentPoint ?? .zero)
-                }
-            }
-        }
-        .frame(height: 64)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .topTrailing) {
-            if active {
-                Text(badge)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.selText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(theme.selFill))
-                    .offset(y: -6)
-            }
-        }
-        .onAppear {
-            chartDrawn = 0
-            withAnimation(.easeOut(duration: 1.4)) { chartDrawn = 1 }
-        }
+        try validatePreviewFile(file)
+        return false
     }
 
     private var serverSettings: some View {
@@ -2574,8 +2063,8 @@ struct ContentView: View {
 
     private var canClearTemporaryCache: Bool {
         !clearingCache && !processing && !importingVideo && !isSavingToPhotos &&
-        !cancellingExport && activeTask == nil && !showVideoPicker && !platformSharePrompt &&
-        editorRequest == nil && shareItem == nil && !directShareInProgress && !showFullscreen && !showResultPlayer
+        !cancellingExport && activeTask == nil && !showVideoPicker &&
+        editorRequest == nil && !directShareInProgress
     }
 
     @MainActor
@@ -2592,13 +2081,8 @@ struct ContentView: View {
 
         // Release the current preview and reset only the in-memory media session
         // before deleting its files. User-confirmed unsaved results are discarded.
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
         outputs = NaiseResultFiles()
-        pendingShareJob = ""
         pendingPreviewJob = ""
-        platformSharePrompt = false
         inputURL = nil
         clip = NaiseClipInfo()
         importDiagnostic = ""
@@ -2805,12 +2289,8 @@ struct ContentView: View {
             sharpenEnabled = false
             resultFPS = 0
             let obsolete = outputs.localURLs.union(inputURL.map { [$0] } ?? [])
-            player?.pause()
-            player = nil
             outputs = NaiseResultFiles()
-            pendingShareJob = ""
             pendingPreviewJob = ""
-            platformSharePrompt = false
             inputURL = url
             for old in obsolete where old != url { NaiseTemporaryFiles.remove(old) }
             progress = 0
@@ -2893,12 +2373,8 @@ struct ContentView: View {
         stage = "Uploading"
         cancellingExport = false
         let obsolete = outputs.localURLs
-        player?.pause()
-        player = nil
         outputs = NaiseResultFiles()
-        pendingShareJob = ""
         pendingPreviewJob = ""
-        platformSharePrompt = false
         for old in obsolete { NaiseTemporaryFiles.remove(old) }
         // The platform policy is always active; one final output only.
         let preferred: NaiseVariant = .master
@@ -2930,9 +2406,6 @@ struct ContentView: View {
                 activeTask = nil
                 processing = false
                 cancellingExport = false
-                // Retain any valid partial result even if the terminal job fails.
-                // Such a result must never trigger automatic preview or sharing.
-                if outputs.selected != nil && page != 2 { page = 2 }
                 NaiseProcessingGrace.shared.end()
             }
 
@@ -2981,8 +2454,7 @@ struct ContentView: View {
                 if stage == "Ready", progress == 100, outputs.jobID == job, outputs.selected != nil {
                     // Only a fully downloaded, validated and completed job enters preview.
                     pendingPreviewJob = job
-                    pendingShareJob = job
-                    page = 2
+                    page = 1
                 }
 
             } catch is CancellationError {
@@ -3225,133 +2697,46 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func saveToPhotos(_ url: URL) async {
-
-        guard !isSavingToPhotos else {
-            return
+    private func saveToPhotos(_ file: NaiseLocalOutput) async throws {
+        guard !isSavingToPhotos, !processing, !clearingCache, !directShareInProgress,
+              let requestID = editorRequest?.id else {
+            throw previewError("Saving is not available right now.")
         }
-
-        guard !outputs.saved.contains(url) else {
-            return
-        }
-
-        guard outputs.selected?.url == url else {
-            return
-        }
-
-        guard url.isFileURL else {
-            failure = "The enhanced video is not a local file."
-            return
-        }
-
-        guard FileManager.default.fileExists(
-            atPath: url.path
-        ) else {
-
-            failure = "Enhanced video file not found."
-            return
-        }
-
+        try validatePreviewFile(file)
+        let url = file.url
+        if outputs.saved.contains(url) { return }
         isSavingToPhotos = true
+        defer { isSavingToPhotos = false }
 
-        defer {
-            isSavingToPhotos = false
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard !tracks.isEmpty else { throw previewError("No valid video track was found.") }
+        let duration = try await asset.load(.duration)
+        let seconds = CMTimeGetSeconds(duration)
+        guard seconds.isFinite, seconds > 0 else {
+            throw previewError("The enhanced video has an invalid duration.")
         }
-
-        do {
-
-            let attributes = try FileManager.default
-                .attributesOfItem(atPath: url.path)
-
-            guard let size = attributes[.size] as? NSNumber,
-                  size.int64Value > 0 else {
-
-                failure = "The enhanced video file is empty."
-                return
-            }
-
-            let asset = AVURLAsset(url: url)
-
-            let tracks = try await asset.loadTracks(
-                withMediaType: .video
-            )
-
-            guard !tracks.isEmpty else {
-
-                failure = "No valid video track was found."
-                return
-            }
-
-            let duration = try await asset.load(.duration)
-
-            let seconds = CMTimeGetSeconds(duration)
-
-            guard seconds.isFinite, seconds > 0 else {
-
-                failure = "The enhanced video has an invalid duration."
-                return
-            }
-
-            guard let usageDescription = Bundle.main
-                .object(
-                    forInfoDictionaryKey:
-                        "NSPhotoLibraryAddUsageDescription"
-                ) as? String,
-                !usageDescription.isEmpty else {
-
-                failure = "Photos permission is not configured. Use Share to save manually."
-                return
-            }
-
-            var auth = PHPhotoLibrary.authorizationStatus(
-                for: .addOnly
-            )
-
-            if auth == .notDetermined {
-
-                auth = await PHPhotoLibrary
-                    .requestAuthorization(for: .addOnly)
-            }
-
-            guard auth == .authorized ||
-                  auth == .limited else {
-
-                failure = "Allow Photos access in iPhone Settings, or use Share."
-                return
-            }
-
-            guard outputs.selected?.url == url else {
-                return
-            }
-
-            try Task.checkCancellation()
-
-            try await PHPhotoLibrary.shared().performChanges {
-
-                let request = PHAssetCreationRequest.forAsset()
-
-                let options = PHAssetResourceCreationOptions()
-
-                options.shouldMoveFile = false
-
-                request.addResource(
-                    with: .video,
-                    fileURL: url,
-                    options: options
-                )
-            }
-
-            outputs.saved.insert(url)
-
-        } catch is CancellationError {
-
-            return
-
-        } catch {
-
-            failure = "Could not save video: \(error.localizedDescription)"
+        guard let usageDescription = Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") as? String,
+              !usageDescription.isEmpty else {
+            throw previewError("Photos permission is not configured. Use Share to save manually.")
         }
+        var auth = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if auth == .notDetermined { auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
+        guard auth == .authorized || auth == .limited else {
+            throw previewError("Allow Photos access in iPhone Settings, or use Share.")
+        }
+        try Task.checkCancellation()
+        guard editorRequest?.id == requestID else { throw previewError("The preview has closed.") }
+        try validatePreviewFile(file)
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = false
+            request.addResource(with: .video, fileURL: url, options: options)
+        }
+        outputs.saved.insert(url)
     }
+
 }
 
 

@@ -312,4 +312,32 @@ final class NaisePlusTests: XCTestCase {
         results.selectOriginal(.master)
         XCTAssertEqual(results.selected?.url, master.url)
     }
+
+    func testFullscreenEditDeliveryTracksCurrentCopyAndPreservesOriginal() {
+        var results = NaiseResultFiles(jobID: "job", preferred: .master)
+        let original = file(.master)
+        results.accept(original)
+        func edited(_ name: String) -> NaiseLocalOutput {
+            NaiseLocalOutput(jobID: "job", variant: .master,
+                             url: URL(fileURLWithPath: "/fixture/\(name).mp4"),
+                             width: original.width, height: original.height,
+                             frameRate: original.frameRate, bytes: 123, color: original.color)
+        }
+        let first = edited("preview-edited-1")
+        let second = edited("preview-edited-2")
+        XCTAssertTrue(results.acceptEdited(first, replacing: original))
+        results.saved.insert(first.url)
+        XCTAssertEqual(results.selected?.url, first.url)
+        XCTAssertTrue(results.acceptEdited(second, replacing: first))
+        XCTAssertEqual(results.selected?.url, second.url)
+        XCTAssertFalse(results.saved.contains(second.url))
+        XCTAssertFalse(results.acceptEdited(first, replacing: original))
+        XCTAssertEqual(results.selected?.url, second.url)
+        results.selectOriginal(.master)
+        XCTAssertEqual(results.selected?.url, original.url)
+        results.selectEdited(.master)
+        XCTAssertEqual(results.selected?.url, second.url)
+        XCTAssertEqual(results.localURLs, Set([original.url, second.url]))
+    }
+
 }
