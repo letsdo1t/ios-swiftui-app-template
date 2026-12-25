@@ -3495,19 +3495,22 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
     // Small, familiar seasonal motifs; never enter the video composition.
     var glyphs: [String] {
         switch self {
-        case .christmas: return ["snowflake", "snowflake", "tree.fill", "gift.fill", "star.fill"]
+        case .christmas: return ["snowflake", "naise.snow", "snowflake", "gift.fill", "naise.snow", "snowflake", "star.fill"]
         case .newYear: return ["sparkle", "star.fill", "sparkles", "circle.fill"]
-        case .lunarNewYear: return ["naise.lantern", "sparkle", "naise.lantern", "circle.fill", "star.fill"]
-        case .ramadan: return ["moon.stars.fill", "star.fill", "naise.lantern", "sparkle"]
-        case .aidilfitri: return ["naise.ketupat", "moon.stars.fill", "naise.ketupat", "star.fill"]
-        case .aidiladha: return ["moon.stars.fill", "naise.ketupat", "star.fill", "sparkle"]
-        case .deepavali: return ["naise.diya", "sparkle", "naise.diya", "star.fill"]
-        case .thaipusam: return ["sparkle", "flame.fill", "leaf.fill", "star.fill"]
-        case .wesak: return ["naise.lotus", "naise.lotus", "sparkle", "circle.fill"]
-        case .awalMuharram, .maulidurRasul: return ["moon.stars.fill", "star.fill", "sparkle", "naise.lantern"]
-        case .merdeka, .malaysiaDay: return ["star.fill", "moon.fill", "flag.fill", "sparkle"]
-        case .kaamatan, .gawai: return ["leaf.fill", "leaf", "sparkle", "sun.max.fill"]
-        case .midAutumn: return ["naise.lantern", "moon.fill", "star.fill", "sparkle"]
+        case .lunarNewYear: return ["naise.lantern", "naise.angpau", "naise.mandarin", "naise.lantern", "naise.angpau", "naise.firecracker", "naise.lantern"]
+        case .ramadan: return ["naise.moonstar", "naise.pelita", "star.fill", "naise.masjid", "sparkle", "naise.lantern", "star.fill"]
+        case .aidilfitri: return ["naise.moonstar", "naise.ketupat", "naise.duitraya", "naise.ketupat", "naise.pelita", "naise.duitraya", "naise.ketupat"]
+        case .aidiladha: return ["naise.moonstar", "naise.masjid", "naise.duitraya", "star.fill", "naise.duitraya", "naise.ketupat", "sparkle"]
+        case .deepavali: return ["naise.diya", "naise.candle", "naise.kolam", "naise.diya", "naise.candle", "naise.kolam", "naise.diya"]
+        case .thaipusam: return ["naise.kudam", "flame.fill", "naise.feather", "naise.kudam", "flame.fill", "naise.feather", "sparkle"]
+        case .wesak: return ["naise.lotus", "naise.candle", "naise.lotus", "naise.lantern", "naise.lotus", "naise.candle", "naise.lotus"]
+        case .awalMuharram: return ["naise.moonstar", "star.fill", "sparkle", "star.fill"]
+        case .maulidurRasul: return ["naise.masjid", "star.fill", "naise.moonstar", "sparkle"]
+        case .merdeka: return ["flag.fill", "naise.moonstar", "flag.fill", "star.fill", "naise.bungaraya", "flag.fill", "naise.moonstar"]
+        case .malaysiaDay: return ["naise.bungaraya", "naise.moonstar", "naise.wau", "star.fill"]
+        case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi", "naise.padi"]
+        case .gawai: return ["naise.feather", "leaf.fill", "naise.padi", "leaf"]
+        case .midAutumn: return ["naise.mooncake", "naise.lantern", "hare.fill", "naise.lantern"]
         }
     }
 
@@ -3521,7 +3524,7 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         let amber = isDark ? Color(red: 0.94, green: 0.48, blue: 0.16) : Color(red: 0.68, green: 0.31, blue: 0.08)
         let violet = isDark ? Color(red: 0.66, green: 0.44, blue: 0.85) : Color(red: 0.47, green: 0.29, blue: 0.63)
         switch self {
-        case .christmas: return [silver, silver, emerald, red, gold]
+        case .christmas: return [silver, silver, silver, red, silver, silver, gold]
         case .newYear: return [silver, gold, violet]
         case .lunarNewYear: return [red, gold, amber]
         case .ramadan, .aidilfitri, .aidiladha: return [emerald, gold, silver]
@@ -3546,6 +3549,7 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
 
     /// Every celebration has its own movement. Pure math: no timers, no stored state.
     func pose(index: Int, count: Int, seconds t: Double) -> Pose {
+        let glyph = glyphs[index % glyphs.count]
         let seed = Double(index)
         let slot = (seed + 0.5) / Double(max(1, count))
         let a = Self.loop(seed * 0.618033989 + 0.11)
@@ -3571,33 +3575,58 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             p.y = 0.18 + 0.30 * Self.loop(round * 0.382 + group * 0.3) + reach * 0.6 * sin(angle) + 0.05 * f * f
             p.scale = size * (0.5 + 0.7 * f)
             p.opacity = min(1, f * 8) * (1 - f)
-        case .lunarNewYear: // Hanging lanterns swing from the top.
-            let swing = sin(t * 1.1 + seed * 0.8)
-            p.x = slot + 0.012 * swing
-            p.y = 0.08 + 0.10 * Double(index % 3)
-            p.scale = size * 1.15
-            p.degrees = 11 * swing
+        case .lunarNewYear: // Lanterns and firecrackers swing from the top while ang pow and oranges drift down.
+            if glyph == "naise.lantern" || glyph == "naise.firecracker" {
+                let swing = sin(t * 1.1 + seed * 0.8)
+                p.x = slot + 0.012 * swing
+                p.y = 0.08 + 0.06 * Double(index % 3)
+                p.scale = size * 1.2
+                p.degrees = 11 * swing
+            } else {
+                p = Self.flutter(p, x: a, start: b, seed: seed, seconds: t)
+            }
         case .ramadan: // Night sky: moon and stars stay still and twinkle.
             let glow = 0.5 + 0.5 * sin(t * 0.9 + seed * 2.1)
             p.y = 0.05 + b * 0.55
             p.scale = size * (0.88 + 0.16 * glow)
             p.opacity = 0.35 + 0.65 * glow
-        case .aidilfitri: // Ketupat bob on a thread and turn gently.
-            p.x = slot
-            p.y = 0.12 + 0.13 * Double(index % 3) + 0.028 * sin(t * 1.0 + seed * 1.3)
-            p.scale = size * 1.15
-            p.degrees = 20 * sin(t * 0.55 + seed)
-        case .aidiladha: // Slow, calm diagonal glide.
-            let f = Self.loop(b + t * 0.013)
-            p.x = -0.06 + 1.12 * f
-            p.y = 0.10 + 0.75 * a - 0.10 * f
-            p.opacity = Self.edgeFade(f)
-        case .deepavali: // Diyas in a row, each flame flickering.
-            let flicker = 0.6 * sin(t * 5.1 + seed * 2.3) + 0.4 * sin(t * 8.3 + seed * 4.1)
-            p.x = slot
-            p.y = 0.86 - 0.035 * Double(index % 2)
-            p.scale = size * (1.15 + 0.045 * flicker)
-            p.opacity = 0.84 + 0.16 * flicker
+        case .aidilfitri: // Moon and star glow, ketupat swing, duit raya flutters down, pelita flickers.
+            switch glyph {
+            case "naise.moonstar":
+                p = Pose(x: 0.80, y: 0.13, scale: 1.7 + 0.05 * sin(t * 0.8), degrees: -14,
+                         opacity: 0.85 + 0.15 * sin(t * 0.8))
+            case "naise.ketupat":
+                let swing = sin(t * 1.0 + seed * 1.3)
+                p.x = 0.10 + 0.09 * seed + 0.012 * swing
+                p.y = 0.09 + 0.05 * Double(index % 3)
+                p.scale = size * 1.2
+                p.degrees = 13 * swing
+            case "naise.pelita":
+                p = Self.flame(p, x: 0.14, y: 0.88, seed: seed, seconds: t)
+            default:
+                p = Self.flutter(p, x: a, start: b, seed: seed, seconds: t)
+            }
+        case .aidiladha: // Moon and star over a still masjid; duit raya and ketupat glide past slowly.
+            switch glyph {
+            case "naise.moonstar":
+                p = Pose(x: 0.20, y: 0.13, scale: 1.7 + 0.05 * sin(t * 0.7), degrees: -14,
+                         opacity: 0.85 + 0.15 * sin(t * 0.7))
+            case "naise.masjid":
+                p = Pose(x: 0.80, y: 0.87, scale: 2.0, degrees: 0, opacity: 0.80)
+            default:
+                let f = Self.loop(slot + t * 0.013)
+                p.x = -0.06 + 1.12 * f
+                p.y = 0.20 + 0.55 * a - 0.10 * f
+                p.degrees = 8 * sin(t * 0.5 + seed)
+                p.opacity = Self.edgeFade(f)
+            }
+        case .deepavali: // Diyas and candles flicker along the bottom; kolam patterns turn slowly above.
+            if glyph == "naise.kolam" {
+                p = Pose(x: index % 2 == 0 ? 0.16 : 0.84, y: index % 2 == 0 ? 0.15 : 0.32,
+                         scale: 1.9, degrees: t * (index % 2 == 0 ? 7 : -7), opacity: 0.85)
+            } else {
+                p = Self.flame(p, x: slot, y: 0.87 - 0.03 * Double(index % 2), seed: seed, seconds: t)
+            }
         case .thaipusam: // Embers rise quickly on a wavy path and shrink.
             let f = Self.loop(b + t * (0.035 + Double(index % 3) * 0.008))
             p.x = a + 0.05 * sin(f * 9 + seed)
@@ -3656,6 +3685,25 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             p.opacity = Self.edgeFade(f)
         }
         return p
+    }
+
+    /// A paper packet falling: swings side to side and tilts with the swing.
+    private static func flutter(_ base: Pose, x: Double, start: Double, seed: Double, seconds t: Double) -> Pose {
+        var p = base
+        let f = loop(start + t * 0.024)
+        let swing = sin(t * 0.9 + seed * 1.7)
+        p.x = x + 0.055 * swing
+        p.y = f
+        p.scale = base.scale * 1.15
+        p.degrees = 24 * swing
+        p.opacity = edgeFade(f)
+        return p
+    }
+
+    private static func flame(_ base: Pose, x: Double, y: Double, seed: Double, seconds t: Double) -> Pose {
+        let flicker = 0.6 * sin(t * 5.1 + seed * 2.3) + 0.4 * sin(t * 8.3 + seed * 4.1)
+        return Pose(x: x, y: y, scale: base.scale * (1.25 + 0.045 * flicker), degrees: 0,
+                    opacity: 0.84 + 0.16 * flicker)
     }
 
     private static func loop(_ value: Double) -> Double { value - value.rounded(.down) }
@@ -3793,6 +3841,8 @@ private struct NaiseSeasonalGlyph: View {
                     Capsule().frame(width: 18, height: 1.3)
                 }
                 .frame(width: 24, height: 24)
+            case _ where NaiseFestiveArt.contains(name):
+                NaiseFestiveArt(name: name)
             default:
                 Image(systemName: name).font(.system(size: 22, weight: .regular))
             }
@@ -3872,7 +3922,8 @@ private struct NaiseSeasonalBackground: View {
     private func particles(in size: CGSize, seconds: Double) -> some View {
         let glyphs = festival.glyphs
         let colors = festival.colors(isDark: isDark)
-        let count = gentle ? 4 : 7
+        // Snow needs more pieces to read as snowfall; its motifs are the simplest.
+        let count = festival == .christmas ? (gentle ? 8 : 16) : (gentle ? 4 : 7)
         let strength = (isDark ? 0.46 : 0.62) * (gentle ? 0.8 : 1.0)
         return ZStack {
             ForEach(0..<count, id: \.self) { index in
