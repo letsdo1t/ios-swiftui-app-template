@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import Combine
 import PhotosUI
 import Photos
 import AVKit
@@ -981,6 +982,8 @@ struct ContentView: View {
     @State private var activeJobBase = ""
     @State private var activeJobToken = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
+    @AppStorage("naiseSeasonalBackground") private var seasonalBackgroundMode = "auto"
+    @State private var seasonalDate = Date()
     @State private var showVideoPicker = false
     @State private var importingVideo = false
     @State private var cancellingExport = false
@@ -1083,7 +1086,11 @@ struct ContentView: View {
             guard !showFullscreen else { return }
             NaiseOrientation.lock(landscape: landscape)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            seasonalDate = Date()
+        }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active { seasonalDate = Date() }
             if phase == .background && processing {
                 NaiseProcessingGrace.shared.begin()
             } else if phase == .active {
@@ -1198,10 +1205,24 @@ struct ContentView: View {
     }
 
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
+    private var selectedSeason: NaiseFestiveTheme? {
+        switch seasonalBackgroundMode {
+        case "off": return nil
+        case "auto": return NaiseFestiveTheme.automatic(on: seasonalDate)
+        default: return NaiseFestiveTheme(rawValue: seasonalBackgroundMode)
+        }
+    }
+
     private var appBackground: some View {
         ZStack {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [theme.backgroundSheen, .clear], center: .top, startRadius: 0, endRadius: 360)
+            if let festival = selectedSeason {
+                NaiseSeasonalBackground(festival: festival, isDark: dark,
+                    animate: scenePhase == .active && !reduceMotion && !processing &&
+                        !importingVideo && !isSavingToPhotos && !clearingCache &&
+                        !directShareInProgress && page != 2 && !settings)
+            }
         }
     }
 
@@ -2372,6 +2393,19 @@ struct ContentView: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                }
+                Section("Seasonal Background") {
+                    Picker("Theme", selection: $seasonalBackgroundMode) {
+                        Text("Auto").tag("auto")
+                        Text("Off").tag("off")
+                        ForEach(NaiseFestiveTheme.allCases) { festival in
+                            Text(festival.title).tag(festival.rawValue)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                    Text("Auto follows Malaysian celebration dates. Off restores the original background. Select a theme to preview it anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Section("Private backend") {
                     TextField("https://your-tunnel.trycloudflare.com", text: $serverURL)
@@ -3853,6 +3887,279 @@ struct NaiseFullscreenPlayer: View {
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             if !Task.isCancelled && playing && !scrubbing {
                 withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+            }
+        }
+    }
+}
+
+// MARK: - Seasonal background (visual only, no backend or export dependency)
+
+private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
+    case christmas, newYear, lunarNewYear, ramadan, aidilfitri, aidiladha
+    case deepavali, thaipusam, wesak, awalMuharram, maulidurRasul
+    case merdeka, malaysiaDay, kaamatan, gawai, midAutumn
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .christmas: return "Christmas"
+        case .newYear: return "New Year"
+        case .lunarNewYear: return "Chinese New Year"
+        case .ramadan: return "Ramadan"
+        case .aidilfitri: return "Hari Raya Aidilfitri"
+        case .aidiladha: return "Hari Raya Aidiladha"
+        case .deepavali: return "Deepavali"
+        case .thaipusam: return "Thaipusam"
+        case .wesak: return "Wesak"
+        case .awalMuharram: return "Awal Muharram"
+        case .maulidurRasul: return "Maulidur Rasul"
+        case .merdeka: return "Hari Merdeka"
+        case .malaysiaDay: return "Malaysia Day"
+        case .kaamatan: return "Kaamatan"
+        case .gawai: return "Gawai"
+        case .midAutumn: return "Mid-Autumn Festival"
+        }
+    }
+
+    // Small, familiar seasonal motifs; never enter the video composition.
+    var glyphs: [String] {
+        switch self {
+        case .christmas: return ["snowflake", "snowflake", "tree.fill", "gift.fill", "star.fill"]
+        case .newYear: return ["sparkle", "star.fill", "sparkles", "circle.fill"]
+        case .lunarNewYear: return ["naise.lantern", "sparkle", "naise.lantern", "circle.fill", "star.fill"]
+        case .ramadan: return ["moon.stars.fill", "star.fill", "naise.lantern", "sparkle"]
+        case .aidilfitri: return ["naise.ketupat", "moon.stars.fill", "naise.ketupat", "star.fill"]
+        case .aidiladha: return ["moon.stars.fill", "naise.ketupat", "star.fill", "sparkle"]
+        case .deepavali: return ["naise.diya", "sparkle", "naise.diya", "star.fill"]
+        case .thaipusam: return ["sparkle", "flame.fill", "leaf.fill", "star.fill"]
+        case .wesak: return ["naise.lotus", "naise.lotus", "sparkle", "circle.fill"]
+        case .awalMuharram, .maulidurRasul: return ["moon.stars.fill", "star.fill", "sparkle", "naise.lantern"]
+        case .merdeka, .malaysiaDay: return ["star.fill", "moon.fill", "flag.fill", "sparkle"]
+        case .kaamatan, .gawai: return ["leaf.fill", "leaf", "sparkle", "sun.max.fill"]
+        case .midAutumn: return ["naise.lantern", "moon.fill", "star.fill", "sparkle"]
+        }
+    }
+
+    var colors: [Color] {
+        let gold = Color(red: 0.90, green: 0.70, blue: 0.32)
+        let silver = Color(red: 0.70, green: 0.78, blue: 0.87)
+        let emerald = Color(red: 0.20, green: 0.65, blue: 0.43)
+        let red = Color(red: 0.86, green: 0.26, blue: 0.33)
+        let blue = Color(red: 0.27, green: 0.48, blue: 0.88)
+        let amber = Color(red: 0.94, green: 0.48, blue: 0.16)
+        let violet = Color(red: 0.66, green: 0.44, blue: 0.85)
+        switch self {
+        case .christmas: return [silver, silver, emerald, red, gold]
+        case .newYear: return [silver, gold, violet]
+        case .lunarNewYear: return [red, gold, amber]
+        case .ramadan, .aidilfitri, .aidiladha: return [emerald, gold, silver]
+        case .deepavali: return [amber, gold, violet]
+        case .thaipusam: return [gold, amber, emerald]
+        case .wesak: return [gold, silver, violet]
+        case .awalMuharram, .maulidurRasul: return [emerald, silver, gold]
+        case .merdeka, .malaysiaDay: return [red, silver, blue, gold]
+        case .kaamatan, .gawai: return [gold, emerald, amber]
+        case .midAutumn: return [gold, red, silver]
+        }
+    }
+
+    var rises: Bool {
+        switch self {
+        case .lunarNewYear, .ramadan, .deepavali, .midAutumn, .thaipusam, .wesak: return true
+        default: return false
+        }
+    }
+
+    // Malaysia's published 2026–2027 holiday dates are used in preference to
+    // lunar estimates. Dates subject to official moon sighting can be changed
+    // by the user with the appearance picker. No calendar/network permissions.
+    private static let published: [Int: [(NaiseFestiveTheme, Int, Int)]] = [
+        2026: [(.thaipusam, 2, 1), (.lunarNewYear, 2, 17), (.aidilfitri, 3, 21),
+               (.aidiladha, 5, 27), (.wesak, 5, 31), (.awalMuharram, 6, 17),
+               (.maulidurRasul, 8, 25), (.deepavali, 11, 8)],
+        2027: [(.thaipusam, 1, 22), (.lunarNewYear, 2, 6), (.aidilfitri, 3, 10),
+               (.aidiladha, 5, 17), (.wesak, 5, 20), (.awalMuharram, 6, 6),
+               (.maulidurRasul, 8, 15), (.deepavali, 10, 28)]
+    ]
+
+    static func automatic(on now: Date, timeZone: TimeZone = .current) -> NaiseFestiveTheme? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = timeZone
+        let year = gregorian.component(.year, from: now)
+        let today = gregorian.startOfDay(for: now)
+        var closest: (theme: NaiseFestiveTheme, days: Int)?
+
+        func consider(_ theme: NaiseFestiveTheme, _ y: Int, _ m: Int, _ d: Int,
+                      before: Int, after: Int) {
+            guard let date = gregorian.date(from: DateComponents(year: y, month: m, day: d)),
+                  let difference = gregorian.dateComponents([.day],
+                      from: gregorian.startOfDay(for: date), to: today).day,
+                  difference >= -before, difference <= after else { return }
+            let distance = abs(difference)
+            if closest == nil || distance < (closest?.days ?? Int.max) {
+                closest = (theme, distance)
+            }
+        }
+        // Include adjacent years so New Year works correctly across December/January.
+        for y in (year - 1)...(year + 1) {
+            for (theme, month, day) in published[y] ?? [] {
+                consider(theme, y, month, day, before: 1, after: theme == .aidilfitri ? 4 : (theme == .lunarNewYear ? 1 : 2))
+            }
+            consider(.christmas, y, 12, 25, before: 5, after: 1)
+            consider(.newYear, y, 1, 1, before: 4, after: 2)
+            consider(.merdeka, y, 8, 31, before: 2, after: 1)
+            consider(.malaysiaDay, y, 9, 16, before: 1, after: 1)
+            consider(.kaamatan, y, 5, 30, before: 0, after: 1)
+            consider(.gawai, y, 6, 1, before: 0, after: 1)
+        }
+        if let closest { return closest.theme }
+
+        var chinese = Calendar(identifier: .chinese)
+        chinese.timeZone = timeZone
+        let lunar = chinese.dateComponents([.month, .day], from: now)
+        if lunar.isLeapMonth != true, let month = lunar.month, let day = lunar.day {
+            if month == 8 && (14...16).contains(day) { return .midAutumn }
+            if published[year] == nil && month == 1 && (1...4).contains(day) { return .lunarNewYear }
+        }
+
+        if published[year] != nil {
+            // Ramadan windows use the official calendar dates; other special
+            // Islamic days take precedence in the nearest-date logic above.
+            let windows: [Int: (Int, Int, Int, Int)] = [2026: (2, 19, 3, 21), 2027: (2, 8, 3, 10)]
+            if let w = windows[year],
+               let start = gregorian.date(from: DateComponents(year: year, month: w.0, day: w.1)),
+               let end = gregorian.date(from: DateComponents(year: year, month: w.2, day: w.3)),
+               today >= gregorian.startOfDay(for: start), today < gregorian.startOfDay(for: end) {
+                return .ramadan
+            }
+        } else {
+            // Beyond published years use the device's Islamic calendar for
+            // approximate Hijri timing. Local observance may differ by a day.
+            var hijri = Calendar(identifier: .islamicUmmAlQura)
+            hijri.timeZone = timeZone
+            let parts = hijri.dateComponents([.month, .day], from: now)
+            if let month = parts.month, let day = parts.day {
+                if month == 9 { return .ramadan }
+                if month == 10 && (1...5).contains(day) { return .aidilfitri }
+                if month == 12 && (9...12).contains(day) { return .aidiladha }
+                if month == 1 && (1...2).contains(day) { return .awalMuharram }
+                if month == 3 && (11...13).contains(day) { return .maulidurRasul }
+            }
+        }
+        // Deepavali, Thaipusam and Wesak need future Malaysian calendar updates;
+        // manual mode remains available instead of guessing their dates.
+        return nil
+    }
+}
+
+private struct NaiseSeasonalGlyph: View {
+    let name: String
+
+    var body: some View {
+        Group {
+            switch name {
+            case "naise.ketupat":
+                ZStack {
+                    RoundedRectangle(cornerRadius: 2)
+                        .strokeBorder(lineWidth: 1.4)
+                        .rotationEffect(.degrees(45))
+                        .padding(4)
+                    Path { path in
+                        path.move(to: CGPoint(x: 9, y: 3))
+                        path.addLine(to: CGPoint(x: 21, y: 15))
+                        path.move(to: CGPoint(x: 3, y: 9))
+                        path.addLine(to: CGPoint(x: 15, y: 21))
+                        path.move(to: CGPoint(x: 15, y: 3))
+                        path.addLine(to: CGPoint(x: 3, y: 15))
+                        path.move(to: CGPoint(x: 21, y: 9))
+                        path.addLine(to: CGPoint(x: 9, y: 21))
+                    }
+                    .stroke(lineWidth: 1)
+                    .frame(width: 24, height: 24)
+                    .scaleEffect(0.72)
+                }
+                .frame(width: 24, height: 24)
+            case "naise.lantern":
+                VStack(spacing: 1) {
+                    Capsule().frame(width: 9, height: 2)
+                    ZStack {
+                        Ellipse().strokeBorder(lineWidth: 1.5).frame(width: 19, height: 15)
+                        Ellipse().strokeBorder(lineWidth: 1).frame(width: 9, height: 15)
+                    }
+                    Capsule().frame(width: 9, height: 2)
+                    Rectangle().frame(width: 1.4, height: 4)
+                }
+            case "naise.diya":
+                VStack(spacing: 0) {
+                    Image(systemName: "flame.fill").font(.system(size: 12))
+                    Image(systemName: "oval.bottomhalf.filled").font(.system(size: 20))
+                }
+            case "naise.lotus":
+                ZStack(alignment: .bottom) {
+                    Capsule().strokeBorder(lineWidth: 1.3).frame(width: 8, height: 17).rotationEffect(.degrees(-35), anchor: .bottom)
+                    Capsule().strokeBorder(lineWidth: 1.3).frame(width: 8, height: 17)
+                    Capsule().strokeBorder(lineWidth: 1.3).frame(width: 8, height: 17).rotationEffect(.degrees(35), anchor: .bottom)
+                    Capsule().frame(width: 18, height: 1.3)
+                }
+                .frame(width: 24, height: 24)
+            default:
+                Image(systemName: name).font(.system(size: 22, weight: .regular))
+            }
+        }
+        .frame(width: 28, height: 28)
+    }
+}
+
+private struct NaiseSeasonalBackground: View {
+    let festival: NaiseFestiveTheme
+    let isDark: Bool
+    let animate: Bool
+
+    var body: some View {
+        ZStack {
+            // Retain the existing silver/graphite base under restrained festive accents.
+            RadialGradient(colors: [festival.colors[0].opacity(isDark ? 0.24 : 0.11), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 290)
+            RadialGradient(colors: [festival.colors[1].opacity(isDark ? 0.18 : 0.09), .clear],
+                           center: .bottomLeading, startRadius: 0, endRadius: 250)
+            GeometryReader { geometry in
+                if animate {
+                    // One timeline at a modest frame rate; no per-particle timers.
+                    TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+                        particles(in: geometry.size, seconds: context.date.timeIntervalSinceReferenceDate)
+                    }
+                } else {
+                    particles(in: geometry.size, seconds: 0)
+                }
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func particles(in size: CGSize, seconds: Double) -> some View {
+        let glyphs = festival.glyphs
+        let colors = festival.colors
+        return ZStack {
+            ForEach(0..<24, id: \.self) { index in
+                let seed = Double(index)
+                let baseX = (seed * 0.618033989 + 0.11).truncatingRemainder(dividingBy: 1)
+                let baseY = (seed * 0.381966011 + 0.07).truncatingRemainder(dividingBy: 1)
+                let speed = 0.013 + Double(index % 5) * 0.003
+                let phase = (seconds * speed + baseY).truncatingRemainder(dividingBy: 1)
+                let y = festival.rises ? 1.0 - phase : phase
+                let x = baseX + 0.026 * sin(seconds * 0.40 + seed)
+                let pulse = 0.80 + 0.20 * sin(seconds * 0.85 + seed)
+                let fade = max(0.12, min(1.0, min(phase, 1.0 - phase) * 12))
+                let scale = 0.36 + Double(index % 7) * 0.105
+                NaiseSeasonalGlyph(name: glyphs[index % glyphs.count])
+                    .foregroundStyle(colors[index % colors.count])
+                    .scaleEffect(CGFloat(scale))
+                    .rotationEffect(.degrees(9 * sin(seconds * 0.36 + seed)))
+                    .opacity((isDark ? 0.46 : 0.30) * pulse * fade)
+                    .position(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
             }
         }
     }
