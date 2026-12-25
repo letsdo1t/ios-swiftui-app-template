@@ -99,31 +99,14 @@ enum NaiseSocialPolicy {
     }
 }
 
-// App-opening fallback only; these URLs never attach or post video.
-// HTTPS candidates are opened with universalLinksOnly so Safari is never
-// substituted for the chosen native app. Scheme candidates are best effort
-// because external app versions may change their registered routes.
-enum NaiseSocialAppRoute {
-    static func urls(for platform: String) -> [URL] {
-        let candidates: [String]
-        switch platform {
-        case "Instagram": candidates = ["https://www.instagram.com/", "instagram://app"]
-        case "Threads": candidates = ["https://www.threads.com/intent/post", "barcelona://create"]
-        case "TikTok": candidates = ["https://www.tiktok.com/", "snssdk1233://", "snssdk1180://"]
-        case "Facebook": candidates = ["https://www.facebook.com/", "fb://"]
-        case "WhatsApp": candidates = ["whatsapp://"]
-        default: candidates = []
-        }
-        return candidates.compactMap { URL(string: $0) }
-    }
+/// Carries the new asset's identifier out of the Photos change block, which finishes before it is read.
+private final class NaiseCreatedAsset: @unchecked Sendable {
+    var identifier: String?
 }
 
 // Instagram's documented native Story handoff. The public Meta App ID is
-// not an access token or a client secret. Never transcode a selected result
-// merely to fit this handoff; use the existing system share menu instead.
+// not an access token or a client secret. Limits live in NaiseShareDestination.
 enum NaiseInstagramStory {
-    static let maxBytes: Int64 = 50_000_000
-    static let maxDuration: Double = 20
     static let videoKey = "com.instagram.sharedSticker.backgroundVideo"
     static let scheme = "instagram-stories"
 
@@ -132,49 +115,8 @@ enum NaiseInstagramStory {
         var components = URLComponents()
         components.scheme = scheme
         components.host = "share"
-        components.queryItems = [URLQueryItem(name: "source_application", value: "1179527731486793")]
+        components.queryItems = [URLQueryItem(name: "source_application", value: NaiseShareDestination.metaAppID)]
         return components.url
-    }
-
-    static func isEligible(width: Int, height: Int, bytes: Int64, duration: Double) -> Bool {
-        // Conservative portrait Story limits: do not crop landscape, downscale,
-        // trim, or send a large pasteboard payload. The full file stays available.
-        guard (720...1080).contains(width), (1280...1920).contains(height),
-              bytes > 0, bytes < maxBytes, duration.isFinite,
-              duration > 0, duration <= maxDuration else { return false }
-        return width * 16 == height * 9
-    }
-
-    static func videoData(for file: NaiseLocalOutput) async -> Data? {
-        guard file.url.isFileURL,
-              ["mp4", "mov", "m4v"].contains(file.url.pathExtension.lowercased()),
-              isEligible(width: file.width, height: file.height, bytes: file.bytes, duration: maxDuration)
-        else { return nil }
-        do {
-            let asset = AVURLAsset(url: file.url)
-            let duration = (try await asset.load(.duration)).seconds
-            guard isEligible(width: file.width, height: file.height, bytes: file.bytes, duration: duration),
-                  let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
-            let formats = try await track.load(.formatDescriptions)
-            guard !formats.isEmpty, formats.allSatisfy({
-                let codec = CMFormatDescriptionGetMediaSubType($0)
-                return codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC
-            }) else { return nil }
-
-            // Bound memory usage even if the file size changes during preparation.
-            let url = file.url
-            let expectedBytes = file.bytes
-            return await Task.detached(priority: .userInitiated) { () -> Data? in
-                do {
-                    let handle = try FileHandle(forReadingFrom: url)
-                    defer { try? handle.close() }
-                    guard let data = try handle.read(upToCount: Int(NaiseInstagramStory.maxBytes)),
-                          Int64(data.count) == expectedBytes,
-                          !data.isEmpty else { return nil }
-                    return data
-                } catch { return nil }
-            }.value
-        } catch { return nil }
     }
 }
 
@@ -1034,6 +976,7 @@ struct ContentView: View {
     @State private var cacheStatus: String?
     @State private var pendingPreviewJob = ""
     @State private var directShareInProgress = false
+    @State private var savedPhotoIDs: [URL: String] = [:]
     @State private var isSavingToPhotos = false
     @State private var activeTask: Task<Void, Never>?
     @State private var showInfo = false
@@ -1203,8 +1146,8 @@ struct ContentView: View {
                     return accepted
                 },
                 onSave: { file in try await saveToPhotos(file) },
-                onShare: { file, preferDirect in
-                    try await sharePreviewOutput(file, preferDirect: preferDirect)
+                onShare: { file, destination in
+                    try await sharePreviewOutput(file, destination: destination)
                 }
             )
         }
@@ -1947,77 +1890,76 @@ struct ContentView: View {
         }
     }
 
-    // On explicit Share/Open: try a supported native attachment, otherwise
-    // save the exact validated output and launch the selected native app.
-    // The iOS share sheet is only opened by the explicit long-press option.
+    // On explicit Share: hand the exact finished file to the chosen platform editor.
+    // Returning false makes the editor open the iOS share sheet with the same file.
     @MainActor
-    private func sharePreviewOutput(_ file: NaiseLocalOutput, preferDirect: Bool) async throws -> Bool {
+    private func sharePreviewOutput(_ file: NaiseLocalOutput, destination: NaiseShareDestination?) async throws -> Bool {
         guard !processing, !clearingCache, !isSavingToPhotos, !directShareInProgress,
               let requestID = editorRequest?.id, scenePhase == .active else {
             throw previewError("Sharing is not available right now. Try again.")
         }
         try validatePreviewFile(file)
-        guard preferDirect else { return false }
         let selectedPlatform = resultPlatform
-        // WhatsApp exposes no public attach route; the caller opens the iOS share sheet with this exact file.
-        if selectedPlatform == "WhatsApp" { return false }
-        if let destination = NaiseInstagramStory.destination(for: selectedPlatform),
-           UIApplication.shared.canOpenURL(destination) {
-            if try await shareInstagramStory(file, destination: destination, requestID: requestID,
-                                             selectedPlatform: selectedPlatform) { return true }
+        guard let destination, NaiseShareDestination.options(for: selectedPlatform).contains(destination),
+              destination.isInstalled else { return false }
+        if destination == .tikTokPost && !NaiseTikTokShare.isConfigured { return false }
+
+        let seconds = (try? await NaiseShareDestination.duration(of: file.url)) ?? .nan
+        if let problem = destination.lengthProblem(duration: seconds) { throw previewError(problem) }
+        guard editorRequest?.id == requestID, scenePhase == .active, resultPlatform == selectedPlatform else {
+            throw previewError("Sharing was interrupted. Try again from the preview.")
         }
-        let routes = NaiseSocialAppRoute.urls(for: selectedPlatform)
-        guard !routes.isEmpty else { return false }
-        // The user chose the app button; without attachment support, saving
-        // to their Photos library is needed for manual import in that app.
-        try await saveToPhotos(file)
-        try Task.checkCancellation()
-        guard editorRequest?.id == requestID, scenePhase == .active, resultPlatform == selectedPlatform,
-              !processing, !clearingCache else {
-            throw previewError("Video saved to Photos. Open \(selectedPlatform) to select it.")
+
+        switch destination {
+        case .tikTokPost:
+            return try await shareTikTok(file, requestID: requestID)
+        case .instagramReels, .instagramStory, .facebookReels, .facebookStory, .whatsAppStatus:
+            return try await sharePasteboardVideo(file, to: destination, requestID: requestID,
+                                                  selectedPlatform: selectedPlatform)
+        case .whatsAppChat:
+            return false
         }
-        try validatePreviewFile(file)
-        directShareInProgress = true
-        defer { directShareInProgress = false }
-        for url in routes {
-            try Task.checkCancellation()
-            guard editorRequest?.id == requestID, scenePhase == .active,
-                  resultPlatform == selectedPlatform else {
-                throw previewError("Video saved to Photos. Open \(selectedPlatform) to select it.")
-            }
-            let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
-                url.scheme == "https" ? [.universalLinksOnly: true] : [:]
-            if await UIApplication.shared.open(url, options: options) { return true }
-        }
-        throw previewError("Video saved to Photos, but \(selectedPlatform) could not be opened. Open the app manually or hold the Share button for the iOS share menu.")
     }
 
     @MainActor
-    private func shareInstagramStory(_ file: NaiseLocalOutput, destination: URL, requestID: UUID,
-                                     selectedPlatform: String) async throws -> Bool {
+    private func sharePasteboardVideo(_ file: NaiseLocalOutput, to destination: NaiseShareDestination,
+                                      requestID: UUID, selectedPlatform: String) async throws -> Bool {
         directShareInProgress = true
         defer { directShareInProgress = false }
-        let data = await NaiseInstagramStory.videoData(for: file)
+        let data = try await destination.videoData(for: file)
         try Task.checkCancellation()
         guard editorRequest?.id == requestID, scenePhase == .active, resultPlatform == selectedPlatform,
               !processing, !clearingCache, !isSavingToPhotos else {
             throw previewError("Sharing was interrupted. Try again from the preview.")
         }
         try validatePreviewFile(file)
-        guard let data else { return false }
+        guard let data, let url = destination.pasteboardDestination,
+              let item = destination.pasteboardItem(video: data, bundleID: Bundle.main.bundleIdentifier ?? "") else { return false }
         let board = UIPasteboard.general
-        board.setItems([[NaiseInstagramStory.videoKey: data]], options: [
-            .expirationDate: Date().addingTimeInterval(300), .localOnly: true
-        ])
+        board.setItems([item], options: [.expirationDate: Date().addingTimeInterval(300), .localOnly: true])
         let change = board.changeCount
-        let opened = await UIApplication.shared.open(destination, options: [:])
-        if opened { return true }
+        // Never let an https link fall back to Safari without the video.
+        let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
+            url.scheme == "https" ? [.universalLinksOnly: true] : [:]
+        if await UIApplication.shared.open(url, options: options) { return true }
         if board.changeCount == change { board.items = [] }
         guard editorRequest?.id == requestID, scenePhase == .active else {
             throw previewError("Sharing was interrupted. Try again.")
         }
-        try validatePreviewFile(file)
         return false
+    }
+
+    /// Share Kit takes a Photos identifier, so this route alone saves the video first.
+    @MainActor
+    private func shareTikTok(_ file: NaiseLocalOutput, requestID: UUID) async throws -> Bool {
+        guard NaiseShareDestination.tikTokPost.accepts(width: file.width, height: file.height, bytes: file.bytes) else { return false }
+        try await saveToPhotos(file)
+        try Task.checkCancellation()
+        guard editorRequest?.id == requestID, scenePhase == .active else {
+            throw previewError("Video saved to Photos. Open TikTok to select it.")
+        }
+        guard let identifier = savedPhotoIDs[file.url] else { return false }
+        return NaiseTikTokShare.open(localIdentifier: identifier)
     }
 
     private var serverSettings: some View {
@@ -2881,12 +2823,15 @@ struct ContentView: View {
         try Task.checkCancellation()
         guard editorRequest?.id == requestID else { throw previewError("The preview has closed.") }
         try validatePreviewFile(file)
+        let created = NaiseCreatedAsset()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions()
             options.shouldMoveFile = false
             request.addResource(with: .video, fileURL: url, options: options)
+            created.identifier = request.placeholderForCreatedAsset?.localIdentifier
         }
+        savedPhotoIDs[url] = created.identifier
         outputs.saved.insert(url)
     }
 
@@ -3206,14 +3151,14 @@ private struct NaiseEnhancementRow: View {
                 .foregroundStyle(theme.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
             Button {
                 showDetail = true
             } label: {
                 Image(systemName: "info.circle")
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(theme.secondary)
-                    .frame(width: 44, height: 44)
+                    // Sits right beside the title; the touch area extends toward the switch.
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(NaiseMicroPressStyle())
@@ -3230,6 +3175,7 @@ private struct NaiseEnhancementRow: View {
                 .frame(idealWidth: 260, maxWidth: 290)
                 .presentationCompactAdaptation(.popover)
             }
+            Spacer(minLength: 0)
             Button {
                 isOn.toggle()
                 UISelectionFeedbackGenerator().selectionChanged()

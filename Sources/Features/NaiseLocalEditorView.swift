@@ -272,11 +272,12 @@ struct NaiseLocalEditorView: View {
     let platform: String
     let onApply: @MainActor (NaiseLocalOutput, NaiseLocalOutput) -> Bool
     let onSave: @MainActor (NaiseLocalOutput) async throws -> Void
-    let onShare: @MainActor (NaiseLocalOutput, Bool) async throws -> Bool
+    let onShare: @MainActor (NaiseLocalOutput, NaiseShareDestination?) async throws -> Bool
 
     @State private var source: NaiseLocalOutput
     @State private var shareItem: NaiseShareItem?
     @State private var activeAction: PreviewAction?
+    @State private var choosingDestination = false
     @State private var pendingVersion: NaiseLocalOutput?
 
     private enum PreviewAction: Equatable {
@@ -331,7 +332,7 @@ struct NaiseLocalEditorView: View {
     init(request: NaiseEditorRequest, outputs: Binding<NaiseResultFiles>, platform: String,
          onApply: @escaping @MainActor (NaiseLocalOutput, NaiseLocalOutput) -> Bool,
          onSave: @escaping @MainActor (NaiseLocalOutput) async throws -> Void,
-         onShare: @escaping @MainActor (NaiseLocalOutput, Bool) async throws -> Bool) {
+         onShare: @escaping @MainActor (NaiseLocalOutput, NaiseShareDestination?) async throws -> Bool) {
         self.request = request
         self._outputs = outputs
         self.platform = platform
@@ -348,9 +349,9 @@ struct NaiseLocalEditorView: View {
     private var readyForAction: Bool { ready && !busy && !location.loading }
     private var saved: Bool { !changed && outputs.saved.contains(source.url) }
     private var shareTitle: String {
-        ["Instagram", "WhatsApp"].contains(platform) ? NaiseSocialPolicy.shareTitle(for: platform) :
-        NaiseSocialAppRoute.urls(for: platform).isEmpty ? "Share video" : "Open \(platform)"
+        NaiseSocialPolicy.shareTitle(for: platform)
     }
+    private var destinations: [NaiseShareDestination] { NaiseShareDestination.options(for: platform) }
     private var theme: NaiseTheme { NaiseTheme(isDark: true) }
     private func overlayBinding(for item: NaiseEditorTool) -> Binding<NaiseEditorText>? {
         switch item {
@@ -718,7 +719,11 @@ struct NaiseLocalEditorView: View {
             .opacity(saved ? 0.75 : 1)
 
             Button {
-                Task { await perform(.share) }
+                if destinations.count > 1 {
+                    choosingDestination = true
+                } else {
+                    Task { await perform(.share, destination: destinations.first) }
+                }
             } label: {
                 Label(activeAction == .share ? "Opening…" : shareTitle,
                       systemImage: "square.and.arrow.up")
@@ -732,10 +737,16 @@ struct NaiseLocalEditorView: View {
                     .overlay { Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1) }
             }
             .disabled(!readyForAction)
-            .accessibilityHint("Opens the selected app. If a direct attachment is unavailable, saves the video to Photos first.")
+            .accessibilityHint("Opens the video in the selected app, or the iOS share menu when that is not supported.")
             .contextMenu {
-                Button("Share via iOS Menu") { Task { await perform(.share, preferDirect: false) } }
+                Button("Share via iOS Menu") { Task { await perform(.share) } }
                     .disabled(!readyForAction)
+            }
+            .confirmationDialog(shareTitle, isPresented: $choosingDestination, titleVisibility: .visible) {
+                ForEach(destinations) { destination in
+                    Button(destination.title) { Task { await perform(.share, destination: destination) } }
+                }
+                Button("Cancel", role: .cancel) {}
             }
         }
         .buttonStyle(NaisePressStyle())
@@ -793,7 +804,7 @@ struct NaiseLocalEditorView: View {
         editingText = false
     }
 
-    @MainActor private func perform(_ action: PreviewAction, preferDirect: Bool = true) async {
+    @MainActor private func perform(_ action: PreviewAction, destination: NaiseShareDestination? = nil) async {
         guard readyForAction else { return }
         activeAction = action
         editingText = false
@@ -806,7 +817,7 @@ struct NaiseLocalEditorView: View {
             case .apply: tool = .preview
             case .save: try await onSave(file)
             case .share:
-                let openedDirectly = try await onShare(file, preferDirect)
+                let openedDirectly = try await onShare(file, destination)
                 if !openedDirectly {
                     guard outputs.selected?.url == file.url, scenePhase == .active else {
                         throw naiseEditorError("Sharing was interrupted. Try again.")

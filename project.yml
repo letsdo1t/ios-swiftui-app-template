@@ -26,6 +26,11 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 
+packages:
+  TikTokOpenSDK:
+    url: https://github.com/tiktok/tiktok-opensdk-ios
+    exactVersion: 2.5.0
+
 targets:
   NaisePlus:
     type: application
@@ -33,11 +38,30 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+    dependencies:
+      - package: TikTokOpenSDK
+        products: [TikTokOpenSDKCore, TikTokOpenShareSDK]
     info:
       path: Info.plist
       properties:
         LSApplicationQueriesSchemes:
           - instagram-stories
+          - instagram-reels
+          - facebook-stories
+          - facebook-reels
+          - whatsapp
+          - tiktoksharesdk
+          - snssdk1233
+          - snssdk1180
+        FacebookAppID: "1179527731486793"
+        FacebookDisplayName: "Naise+"
+        TikTokClientKey: awimjajoic41yin6
+        # The https redirect URI registered in the TikTok developer portal. TikTok uses
+        # the iOS share sheet until this is filled in.
+        NaiseTikTokRedirectURI: ""
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLSchemes: [awimjajoic41yin6]
         CFBundleDisplayName: "Naise+"
         NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."

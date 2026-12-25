@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import CoreVideo
 import CoreGraphics
 import UIKit
@@ -25,22 +26,66 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertEqual(short.backgroundRect.midY, 0, accuracy: 0.001)
     }
 
-    func testAppOpenFallbackRoutesOnlyToSelectedPlatform() {
-        let expected: [String: Set<String>] = [
-            "Instagram": ["https", "instagram"],
-            "Threads": ["https", "barcelona"],
-            "TikTok": ["https", "snssdk1233", "snssdk1180"],
-            "Facebook": ["https", "fb"],
-            "WhatsApp": ["whatsapp"]
-        ]
-        for platform in NaiseSocialPolicy.platforms {
-            let routes = NaiseSocialAppRoute.urls(for: platform)
-            XCTAssertFalse(routes.isEmpty)
-            XCTAssertEqual(Set(routes.compactMap(\.scheme)), expected[platform] ?? [])
-            XCTAssertTrue(routes.allSatisfy { $0.user == nil && $0.password == nil })
+    func testShareDestinationsBelongToTheSelectedPlatform() {
+        XCTAssertEqual(NaiseShareDestination.options(for: "Instagram"), [.instagramReels, .instagramStory])
+        XCTAssertEqual(NaiseShareDestination.options(for: "Facebook"), [.facebookReels, .facebookStory])
+        XCTAssertEqual(NaiseShareDestination.options(for: "WhatsApp"), [.whatsAppStatus, .whatsAppChat])
+        XCTAssertEqual(NaiseShareDestination.options(for: "TikTok"), [.tikTokPost])
+        XCTAssertTrue(NaiseShareDestination.options(for: "Threads").isEmpty)
+        XCTAssertTrue(NaiseShareDestination.options(for: "").isEmpty)
+    }
+
+    func testEveryShareSchemeIsDeclared() throws {
+        let declared = Set(try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "LSApplicationQueriesSchemes") as? [String]))
+        for destination in NaiseShareDestination.allCases {
+            for url in destination.installedChecks {
+                XCTAssertTrue(declared.contains(url.scheme ?? ""), "\(url) is not declared")
+            }
         }
-        XCTAssertTrue(NaiseSocialAppRoute.urls(for: "YouTube").isEmpty)
-        XCTAssertTrue(NaiseSocialAppRoute.urls(for: "").isEmpty)
+    }
+
+    func testShareLengthLimits() {
+        XCTAssertNil(NaiseShareDestination.instagramReels.lengthProblem(duration: 26.65))
+        XCTAssertNil(NaiseShareDestination.facebookReels.lengthProblem(duration: 60))
+        XCTAssertNotNil(NaiseShareDestination.instagramReels.lengthProblem(duration: 61))
+        XCTAssertNotNil(NaiseShareDestination.facebookReels.lengthProblem(duration: 2))
+        XCTAssertNotNil(NaiseShareDestination.instagramStory.lengthProblem(duration: 26.65))
+        XCTAssertNil(NaiseShareDestination.facebookStory.lengthProblem(duration: 20))
+        XCTAssertNil(NaiseShareDestination.whatsAppStatus.lengthProblem(duration: 90))
+        XCTAssertNotNil(NaiseShareDestination.tikTokPost.lengthProblem(duration: .nan))
+    }
+
+    func testShareSizeAndShapeLimits() {
+        XCTAssertTrue(NaiseShareDestination.instagramReels.accepts(width: 1080, height: 1920, bytes: 60_000_000))
+        XCTAssertTrue(NaiseShareDestination.instagramReels.accepts(width: 1440, height: 2560, bytes: 60_000_000))
+        XCTAssertEqual(NaiseShareDestination.instagramReels.limits?.maxShortSide, 1080)
+        XCTAssertNil(NaiseShareDestination.tikTokPost.limits?.maxShortSide)
+        XCTAssertTrue(NaiseShareDestination.whatsAppStatus.accepts(width: 1080, height: 1920, bytes: 31_000_000))
+        XCTAssertFalse(NaiseShareDestination.whatsAppStatus.accepts(width: 1080, height: 1920, bytes: 33_000_000))
+        XCTAssertTrue(NaiseShareDestination.tikTokPost.accepts(width: 2160, height: 3840, bytes: 200_000_000))
+        XCTAssertFalse(NaiseShareDestination.tikTokPost.accepts(width: 1000, height: 2500, bytes: 1_000_000))
+        XCTAssertFalse(NaiseShareDestination.whatsAppChat.accepts(width: 1080, height: 1920, bytes: 1_000_000))
+    }
+
+    func testPasteboardPayloadsFollowPlatformFormats() throws {
+        let video = Data([1, 2, 3])
+        let reels = try XCTUnwrap(NaiseShareDestination.instagramReels.pasteboardItem(video: video, bundleID: "x"))
+        XCTAssertEqual(reels["com.instagram.sharedSticker.backgroundVideo"] as? Data, video)
+        XCTAssertEqual(reels["com.instagram.sharedSticker.appID"] as? String, "1179527731486793")
+        let story = try XCTUnwrap(NaiseShareDestination.facebookStory.pasteboardItem(video: video, bundleID: "x"))
+        XCTAssertEqual(Set(story.keys), ["com.facebook.sharedSticker.backgroundVideo", "com.facebook.sharedSticker.appID"])
+        let status = try XCTUnwrap(NaiseShareDestination.whatsAppStatus.pasteboardItem(video: video, bundleID: "com.example.app"))
+        let content = try XCTUnwrap(status["com.whatsapp.media-share-external.data"] as? [String: Any])
+        XCTAssertEqual(content["bundle_id"] as? String, "com.example.app")
+        XCTAssertEqual(content["background_media"] as? Data, video)
+        XCTAssertEqual(content["background_media_type"] as? String, "mp4")
+        XCTAssertNil(NaiseShareDestination.tikTokPost.pasteboardItem(video: video, bundleID: "x"))
+    }
+
+    func testTikTokNeedsARegisteredHTTPSRedirect() {
+        XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok"))
+        XCTAssertFalse(NaiseTikTokShare.isValidRedirect(""))
+        XCTAssertFalse(NaiseTikTokShare.isValidRedirect("naiseplus://share"))
     }
 
     func testInstagramStoryDestinationOnlyForInstagram() throws {
@@ -54,23 +99,73 @@ final class NaisePlusTests: XCTestCase {
         }
     }
 
-    func testInstagramStoryDirectShareProtectsOriginalVideo() {
-        func eligible(_ width: Int = 1080, _ height: Int = 1920,
-                      _ bytes: Int64 = 20_000_000, _ duration: Double = 15) -> Bool {
-            NaiseInstagramStory.isEligible(width: width, height: height, bytes: bytes, duration: duration)
+    func testInstagramStoryUsesOnlyPublishedLimits() throws {
+        let story = NaiseShareDestination.instagramStory
+        XCTAssertNil(story.lengthProblem(duration: 15))
+        XCTAssertNil(story.lengthProblem(duration: 20))
+        for seconds in [20.2, 0, -1, .nan, .infinity] { XCTAssertNotNil(story.lengthProblem(duration: seconds)) }
+        // Meta only recommends 50 MB and publishes no video shape, so neither blocks a share.
+        XCTAssertTrue(story.accepts(width: 1080, height: 1920, bytes: 60_000_000))
+        XCTAssertTrue(story.accepts(width: 1920, height: 1080, bytes: 20_000_000))
+        XCTAssertFalse(story.accepts(width: 1080, height: 1920, bytes: 100_000_001))
+        XCTAssertFalse(story.accepts(width: 1080, height: 1920, bytes: 0))
+        XCTAssertFalse(story.accepts(width: -1, height: 1920, bytes: 1))
+        let item = try XCTUnwrap(story.pasteboardItem(video: Data([1]), bundleID: "x"))
+        XCTAssertEqual(Array(item.keys), [NaiseInstagramStory.videoKey])
+        XCTAssertEqual(story.pasteboardDestination, NaiseInstagramStory.destination(for: "Instagram"))
+    }
+
+    func testCompatibleCopySizeKeepsShape() {
+        XCTAssertEqual(NaiseCompatibleCopy.size(width: 1440, height: 2560, maxShortSide: 1080), CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(NaiseCompatibleCopy.size(width: 3840, height: 2160, maxShortSide: 1080), CGSize(width: 1920, height: 1080))
+        XCTAssertNil(NaiseCompatibleCopy.size(width: 1080, height: 1920, maxShortSide: 1080))
+        XCTAssertNil(NaiseCompatibleCopy.size(width: 720, height: 1280, maxShortSide: 1080))
+    }
+
+    func testCompatibleCopyLeavesTheMasterUntouched() async throws {
+        let master = FileManager.default.temporaryDirectory.appendingPathComponent("master-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: master) }
+        try await writeSampleVideo(to: master, width: 360, height: 640, frames: 30, rate: 30)
+        let before = try Data(contentsOf: master)
+        let copy = try await NaiseCompatibleCopy.make(from: master, frameRate: 30, maxShortSide: 180, maxBytes: 10_000_000)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let asset = AVURLAsset(url: copy)
+        let loaded = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(loaded)
+        let size = try await track.load(.naturalSize)
+        let seconds = try await asset.load(.duration).seconds
+        XCTAssertEqual(size, CGSize(width: 180, height: 320))
+        XCTAssertEqual(seconds, 1, accuracy: 0.1)
+        XCTAssertNotEqual(copy, master)
+        XCTAssertEqual(try Data(contentsOf: master), before)
+    }
+
+    private func writeSampleVideo(to url: URL, width: Int, height: Int, frames: Int, rate: Int32) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
+        ])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height
+        ])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<frames {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            let pixels = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(pixels, [])
+            memset(CVPixelBufferGetBaseAddress(pixels), Int32(frame * 8 % 255), CVPixelBufferGetDataSize(pixels))
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            XCTAssertTrue(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: rate)))
         }
-        XCTAssertTrue(eligible())
-        XCTAssertTrue(eligible(720, 1280, 49_999_999, 20))
-        XCTAssertFalse(eligible(1080, 1920, 50_000_000))
-        XCTAssertFalse(eligible(1080, 1920, 0))
-        XCTAssertFalse(eligible(1080, 1920, 20_000_000, 20.01))
-        XCTAssertFalse(eligible(1080, 1920, 20_000_000, 0))
-        XCTAssertFalse(eligible(1080, 1920, 20_000_000, .nan))
-        XCTAssertFalse(eligible(1080, 1920, 20_000_000, .infinity))
-        XCTAssertFalse(eligible(1920, 1080))
-        XCTAssertFalse(eligible(1440, 2560))
-        XCTAssertFalse(eligible(1080, 1080))
-        XCTAssertFalse(eligible(-1, 1920))
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
     }
 
     func testMeasuredAverageFrameRateUsesActualFrameCountAndDuration() {
