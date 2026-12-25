@@ -157,10 +157,17 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertFalse(NaiseShareReturn.isRefusal(openedAt: nil, now: start))
     }
 
-    func testTikTokNeedsARegisteredHTTPSRedirect() {
-        XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok"))
-        XCTAssertFalse(NaiseTikTokShare.isValidRedirect(""))
-        XCTAssertFalse(NaiseTikTokShare.isValidRedirect("naiseplus://share"))
+    @MainActor
+    func testTikTokReplyLinkReachesThisApp() throws {
+        XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok", clientKey: "key"))
+        XCTAssertTrue(NaiseTikTokShare.isValidRedirect("key://tiktok-share", clientKey: "key"))
+        XCTAssertFalse(NaiseTikTokShare.isValidRedirect("", clientKey: "key"))
+        XCTAssertFalse(NaiseTikTokShare.isValidRedirect("other://share", clientKey: "key"))
+        // The configured link must use a scheme that this app registers.
+        XCTAssertTrue(NaiseTikTokShare.isConfigured)
+        let types = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
+        let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        XCTAssertTrue(schemes.contains(try XCTUnwrap(URL(string: NaiseTikTokShare.redirectURI)?.scheme)))
     }
 
     func testInstagramStoryDestinationOnlyForInstagram() throws {

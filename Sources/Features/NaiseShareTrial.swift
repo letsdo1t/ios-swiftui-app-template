@@ -29,7 +29,7 @@ enum NaiseShareTrial: String, CaseIterable, Identifiable {
         case .storySticker: return "Test 5: Story, sticker and colors"
         case .whatsAppFile: return "Test 1: WhatsApp file"
         case .directExtension: return "Direct test"
-        case .tikTokKit: return "Share Kit test (saves to Photos)"
+        case .tikTokKit: return "Share Kit without reply link (saves to Photos)"
         }
     }
 }
@@ -169,8 +169,8 @@ enum NaiseShareTrialRunner {
                 .placeholderForCreatedAsset?.localIdentifier
         }
         guard let identifier = created.value else { throw failure("The saved video could not be found.") }
-        let sent = NaiseTikTokShare.open(localIdentifier: identifier)
-        NaiseShareReport.add("TikTok Share Kit: sent \(sent), redirect set \(NaiseTikTokShare.isConfigured)")
+        let sent = NaiseTikTokShare.open(localIdentifier: identifier, redirect: "")
+        NaiseShareReport.add("TikTok Share Kit: sent \(sent), no reply link")
     }
 
     private static func failure(_ message: String) -> NSError {

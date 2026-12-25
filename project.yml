@@ -56,9 +56,9 @@ targets:
         FacebookAppID: "1179527731486793"
         FacebookDisplayName: "Naise+"
         TikTokClientKey: awimjajoic41yin6
-        # The https redirect URI registered in the TikTok developer portal. TikTok uses
-        # the iOS share sheet until this is filled in.
-        NaiseTikTokRedirectURI: ""
+        # Where TikTok sends its reply. Replace with a registered https universal link once the
+        # app is signed with a paid Apple membership (Associated Domains).
+        NaiseTikTokRedirectURI: "awimjajoic41yin6://tiktok-share"
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [awimjajoic41yin6]

@@ -1966,7 +1966,9 @@ struct ContentView: View {
             throw previewError("Video saved to Photos. Open TikTok to select it.")
         }
         guard let identifier = savedPhotoIDs[file.url] else { return false }
-        return NaiseTikTokShare.open(localIdentifier: identifier)
+        let sent = NaiseTikTokShare.open(localIdentifier: identifier)
+        NaiseShareReport.add("TikTok Share Kit: sent \(sent) (not proof of the editor)")
+        return sent
     }
 
     private var serverSettings: some View {

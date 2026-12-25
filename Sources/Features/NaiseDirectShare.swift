@@ -190,18 +190,22 @@ enum NaiseTikTokShare {
 
     static var redirectURI: String { value("NaiseTikTokRedirectURI") }
 
-    /// Needs the client key and the redirect URI registered in the TikTok developer portal.
+    /// Needs the client key and somewhere for TikTok to send its reply.
     static var isConfigured: Bool {
-        !value("TikTokClientKey").isEmpty && isValidRedirect(redirectURI)
+        let key = value("TikTokClientKey")
+        return !key.isEmpty && isValidRedirect(redirectURI, clientKey: key)
     }
 
-    nonisolated static func isValidRedirect(_ text: String) -> Bool {
-        guard let url = URL(string: text), url.scheme == "https", let host = url.host else { return false }
-        return !host.isEmpty
+    /// TikTok documents an https universal link, which needs a paid Apple membership. The SDK also
+    /// matches the client-key URL scheme that its setup registers, which works with any signing.
+    nonisolated static func isValidRedirect(_ text: String, clientKey: String) -> Bool {
+        guard let url = URL(string: text), let host = url.host, !host.isEmpty else { return false }
+        return url.scheme == "https" || (!clientKey.isEmpty && url.scheme == clientKey)
     }
 
-    static func open(localIdentifier: String) -> Bool {
-        let request = TikTokShareRequest(localIdentifiers: [localIdentifier], mediaType: .video, redirectURI: redirectURI)
+    static func open(localIdentifier: String, redirect: String? = nil) -> Bool {
+        let request = TikTokShareRequest(localIdentifiers: [localIdentifier], mediaType: .video,
+                                         redirectURI: redirect ?? redirectURI)
         pending = request
         return request.send { response in
             let share = response as? TikTokShareResponse
