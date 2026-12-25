@@ -1008,6 +1008,7 @@ struct ContentView: View {
     @State private var stage = "Ready"
     @State private var failure: String?
     @State private var settings = false
+    @State private var showPremium = false
     @State private var confirmingClearCache = false
     @State private var clearingCache = false
     @State private var cacheStatus: String?
@@ -1146,8 +1147,13 @@ struct ContentView: View {
         }
     }
 
-    var body: some View {
+    private var premiumPresentationContent: some View {
         lifecycleContent
+            .fullScreenCover(isPresented: $showPremium) { NaisePremiumView() }
+    }
+
+    var body: some View {
+        premiumPresentationContent
         .foregroundStyle(ink)
         .tint(accent)
         .sheet(isPresented: $showVideoPicker) {
@@ -1212,7 +1218,7 @@ struct ContentView: View {
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
     private var seasonalMotionAllowed: Bool {
         !processing && !importingVideo && !isSavingToPhotos && !clearingCache &&
-            !directShareInProgress && !settings && !showFullscreen && !showResultPlayer &&
+            !directShareInProgress && !settings && !showPremium && !showFullscreen && !showResultPlayer &&
             editorRequest == nil
     }
 
@@ -1289,13 +1295,15 @@ struct ContentView: View {
         .buttonStyle(NaisePressStyle())
     }
 
-    private func header(_ title: String) -> some View {
+    private func header(_ title: String, showsSettings: Bool = true) -> some View {
         ZStack {
             Text(title).font(.system(size: 20, weight: .semibold))
             HStack {
                 navCircle("chevron.left") { page = page == 2 ? 1 : 0 }
                 Spacer()
-                navCircle("ellipsis") { settings = true }
+                if showsSettings {
+                    navCircle("ellipsis") { settings = true }
+                }
             }
         }.frame(height: 44)
     }
@@ -1478,7 +1486,7 @@ struct ContentView: View {
                 .minimumScaleFactor(0.84)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 2)
-            Button { settings = true } label: {
+            Button { showPremium = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "crown.fill").font(.system(size: 13, weight: .medium))
                     Text("PRO").font(.system(size: 12, weight: .semibold))
@@ -1670,7 +1678,7 @@ struct ContentView: View {
                                                      wide: wide, processing: processing)
         let controlWidth = NaiseScreenLayout.qualityControlWidth(availableWidth: availableWidth, wide: wide)
         return VStack(spacing: 10) {
-            header("Enhance").naiseReveal(revealed, 0)
+            header("Enhance", showsSettings: false).naiseReveal(revealed, 0)
             if wide {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 10) {
@@ -3981,14 +3989,15 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var colors: [Color] {
-        let gold = Color(red: 0.90, green: 0.70, blue: 0.32)
-        let silver = Color(red: 0.70, green: 0.78, blue: 0.87)
-        let emerald = Color(red: 0.20, green: 0.65, blue: 0.43)
-        let red = Color(red: 0.86, green: 0.26, blue: 0.33)
-        let blue = Color(red: 0.27, green: 0.48, blue: 0.88)
-        let amber = Color(red: 0.94, green: 0.48, blue: 0.16)
-        let violet = Color(red: 0.66, green: 0.44, blue: 0.85)
+    func colors(isDark: Bool) -> [Color] {
+        // Keep the original Dark Mode palette; deepen the pigments on Silver.
+        let gold = isDark ? Color(red: 0.90, green: 0.70, blue: 0.32) : Color(red: 0.56, green: 0.38, blue: 0.08)
+        let silver = isDark ? Color(red: 0.70, green: 0.78, blue: 0.87) : Color(red: 0.28, green: 0.34, blue: 0.42)
+        let emerald = isDark ? Color(red: 0.20, green: 0.65, blue: 0.43) : Color(red: 0.07, green: 0.40, blue: 0.25)
+        let red = isDark ? Color(red: 0.86, green: 0.26, blue: 0.33) : Color(red: 0.67, green: 0.15, blue: 0.23)
+        let blue = isDark ? Color(red: 0.27, green: 0.48, blue: 0.88) : Color(red: 0.16, green: 0.34, blue: 0.67)
+        let amber = isDark ? Color(red: 0.94, green: 0.48, blue: 0.16) : Color(red: 0.68, green: 0.31, blue: 0.08)
+        let violet = isDark ? Color(red: 0.66, green: 0.44, blue: 0.85) : Color(red: 0.47, green: 0.29, blue: 0.63)
         switch self {
         case .christmas: return [silver, silver, emerald, red, gold]
         case .newYear: return [silver, gold, violet]
@@ -4194,11 +4203,12 @@ private struct NaiseSeasonalBackground: View {
     let animate: Bool
 
     var body: some View {
+        let colors = festival.colors(isDark: isDark)
         ZStack {
             // Retain the existing silver/graphite base under restrained festive accents.
-            RadialGradient(colors: [festival.colors[0].opacity(isDark ? 0.24 : 0.11), .clear],
+            RadialGradient(colors: [colors[0].opacity(isDark ? 0.24 : 0.15), .clear],
                            center: .topTrailing, startRadius: 0, endRadius: 290)
-            RadialGradient(colors: [festival.colors[1].opacity(isDark ? 0.18 : 0.09), .clear],
+            RadialGradient(colors: [colors[1].opacity(isDark ? 0.18 : 0.12), .clear],
                            center: .bottomLeading, startRadius: 0, endRadius: 250)
             GeometryReader { geometry in
                 if animate {
@@ -4218,7 +4228,7 @@ private struct NaiseSeasonalBackground: View {
 
     private func particles(in size: CGSize, seconds: Double) -> some View {
         let glyphs = festival.glyphs
-        let colors = festival.colors
+        let colors = festival.colors(isDark: isDark)
         return ZStack {
             ForEach(0..<24, id: \.self) { index in
                 let seed = Double(index)
@@ -4237,7 +4247,7 @@ private struct NaiseSeasonalBackground: View {
                     .foregroundStyle(colors[index % colors.count])
                     .scaleEffect(CGFloat(scale))
                     .rotationEffect(.degrees(9 * sin(seconds * 0.36 + seed)))
-                    .opacity((isDark ? 0.46 : 0.30) * pulse * fade)
+                    .opacity((isDark ? 0.46 : 0.62) * pulse * fade)
                     .position(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
             }
         }
