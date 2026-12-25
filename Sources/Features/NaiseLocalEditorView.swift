@@ -275,7 +275,6 @@ struct NaiseLocalEditorView: View {
     let onShare: @MainActor (NaiseLocalOutput, NaiseShareDestination?) async throws -> Bool
 
     @State private var source: NaiseLocalOutput
-    @State private var shareItem: NaiseShareItem?
     @State private var activeAction: PreviewAction?
     @State private var choosingDestination = false
     @State private var pendingVersion: NaiseLocalOutput?
@@ -345,7 +344,7 @@ struct NaiseLocalEditorView: View {
 
     private var overlays: [NaiseEditorText] { [overlay, timeOverlay, dateOverlay, locationOverlay] }
     private var changed: Bool { mix.changed || trim.changed || overlays.contains(where: { $0.hasText }) }
-    private var busy: Bool { exporting || importing || activeAction != nil || shareItem != nil }
+    private var busy: Bool { exporting || importing || activeAction != nil }
     private var readyForAction: Bool { ready && !busy && !location.loading }
     private var saved: Bool { !changed && outputs.saved.contains(source.url) }
     private var shareTitle: String {
@@ -397,7 +396,6 @@ struct NaiseLocalEditorView: View {
             if message != nil && tool == .location { editLocationName() }
         }
         .sheet(isPresented: $showSongLibrary) { songLibrarySheet }
-        .sheet(item: $shareItem) { item in NaiseShareSheet(url: item.url) }
         .alert("Location", isPresented: $showManualLocation) {
             TextField("Enter a place", text: $manualLocation)
             Button("Add") {
@@ -439,7 +437,7 @@ struct NaiseLocalEditorView: View {
             }
         }
         .onDisappear {
-            if !showSongLibrary && shareItem == nil && activeAction == nil {
+            if !showSongLibrary && activeAction == nil {
                 player.pause()
                 player.replaceCurrentItem(with: nil)
                 location.cancel()
@@ -741,6 +739,7 @@ struct NaiseLocalEditorView: View {
             .contextMenu {
                 Button("Share via iOS Menu") { Task { await perform(.share) } }
                     .disabled(!readyForAction)
+                Button("Copy Share Report") { UIPasteboard.general.string = NaiseShareReport.text }
             }
             .confirmationDialog(shareTitle, isPresented: $choosingDestination, titleVisibility: .visible) {
                 ForEach(destinations) { destination in
@@ -822,7 +821,7 @@ struct NaiseLocalEditorView: View {
                     guard outputs.selected?.url == file.url, scenePhase == .active else {
                         throw naiseEditorError("Sharing was interrupted. Try again.")
                     }
-                    shareItem = NaiseShareItem(url: file.url)
+                    try await NaiseShareMenu.present(file.url)
                 }
             }
         } catch is CancellationError {} catch {

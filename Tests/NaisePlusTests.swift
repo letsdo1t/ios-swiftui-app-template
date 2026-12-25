@@ -3,6 +3,7 @@ import AVFoundation
 import CoreVideo
 import CoreGraphics
 import UIKit
+import UniformTypeIdentifiers
 @testable import NaisePlus
 
 final class NaisePlusTests: XCTestCase {
@@ -74,12 +75,44 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertEqual(reels["com.instagram.sharedSticker.appID"] as? String, "1179527731486793")
         let story = try XCTUnwrap(NaiseShareDestination.facebookStory.pasteboardItem(video: video, bundleID: "x"))
         XCTAssertEqual(Set(story.keys), ["com.facebook.sharedSticker.backgroundVideo", "com.facebook.sharedSticker.appID"])
+        XCTAssertEqual(story["com.facebook.sharedSticker.appID"] as? String, "1179527731486793")
+        XCTAssertEqual(story["com.facebook.sharedSticker.backgroundVideo"] as? Data, video)
         let status = try XCTUnwrap(NaiseShareDestination.whatsAppStatus.pasteboardItem(video: video, bundleID: "com.example.app"))
         let content = try XCTUnwrap(status["com.whatsapp.media-share-external.data"] as? [String: Any])
         XCTAssertEqual(content["bundle_id"] as? String, "com.example.app")
         XCTAssertEqual(content["background_media"] as? Data, video)
         XCTAssertEqual(content["background_media_type"] as? String, "mp4")
         XCTAssertNil(NaiseShareDestination.tikTokPost.pasteboardItem(video: video, bundleID: "x"))
+    }
+
+    // These routes were confirmed on a physical iPhone with IPA 187 and must not drift.
+    func testDeviceVerifiedShareLinksStayTheSame() {
+        XCTAssertEqual(NaiseShareDestination.instagramReels.pasteboardDestination?.absoluteString, "instagram-reels://share")
+        XCTAssertEqual(NaiseShareDestination.instagramStory.pasteboardDestination?.absoluteString,
+                       "instagram-stories://share?source_application=1179527731486793")
+        XCTAssertEqual(NaiseShareDestination.facebookReels.pasteboardDestination?.absoluteString, "facebook-reels://share")
+        XCTAssertEqual(NaiseShareDestination.whatsAppStatus.pasteboardDestination?.absoluteString,
+                       "https://wa.me/media-share-external")
+    }
+
+    func testFacebookStorySendsTheAppIDAndTheReelsCopySize() {
+        XCTAssertEqual(NaiseShareDestination.facebookStory.pasteboardDestination?.absoluteString,
+                       "facebook-stories://share?source_application=1179527731486793")
+        XCTAssertEqual(NaiseShareDestination.facebookStory.limits?.maxShortSide,
+                       NaiseShareDestination.facebookReels.limits?.maxShortSide)
+    }
+
+    @MainActor
+    func testShareMenuFileIsAVideoThatOutlivesTheOriginal() throws {
+        let master = FileManager.default.temporaryDirectory.appendingPathComponent("naise-edited-\(UUID().uuidString).mp4")
+        try Data([1, 2, 3]).write(to: master)
+        let copy = try NaiseShareMenu.handOffCopy(of: master)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        XCTAssertEqual(try Data(contentsOf: master), Data([1, 2, 3]))
+        XCTAssertTrue(try XCTUnwrap(copy.resourceValues(forKeys: [.contentTypeKey]).contentType).conforms(to: .movie))
+        XCTAssertTrue(NaiseTemporaryFiles.owns(copy))
+        try FileManager.default.removeItem(at: master)
+        XCTAssertEqual(try Data(contentsOf: copy), Data([1, 2, 3]))
     }
 
     func testTikTokNeedsARegisteredHTTPSRedirect() {

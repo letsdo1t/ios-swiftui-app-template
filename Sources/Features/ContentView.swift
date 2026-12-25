@@ -244,7 +244,8 @@ struct NaiseLocalOutput {
 
 // A single selection drives the file row, all metadata and all three file actions.
 enum NaiseTemporaryFiles {
-    private static let prefixes = ["NaiseOriginal_", "NaisePicker_", "NaiseBG-", "naise-edited-", "naise-mixed-", "naise-song-"]
+    private static let prefixes = ["NaiseOriginal_", "NaisePicker_", "NaiseBG-", "naise-edited-", "naise-mixed-", "naise-song-",
+                                   "naise-share-"]
 
     static func owns(_ url: URL, directory: URL = FileManager.default.temporaryDirectory) -> Bool {
         guard url.isFileURL else { return false }
@@ -521,14 +522,6 @@ struct NaiseClipInfo {
             return measured
         }.value
     }
-}
-struct NaiseShareItem: Identifiable { let id = UUID(); let url: URL }
-struct NaiseShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 
@@ -1900,9 +1893,17 @@ struct ContentView: View {
         }
         try validatePreviewFile(file)
         let selectedPlatform = resultPlatform
+        NaiseShareReport.begin("\(selectedPlatform) \(destination?.title ?? "iOS menu")", file: file)
         guard let destination, NaiseShareDestination.options(for: selectedPlatform).contains(destination),
-              destination.isInstalled else { return false }
-        if destination == .tikTokPost && !NaiseTikTokShare.isConfigured { return false }
+              destination != .whatsAppChat else { return false }
+        guard destination.isInstalled else {
+            NaiseShareReport.add("Direct route: app not found")
+            return false
+        }
+        if destination == .tikTokPost && !NaiseTikTokShare.isConfigured {
+            NaiseShareReport.add("Direct route: TikTok redirect URI not set")
+            return false
+        }
 
         let seconds = (try? await NaiseShareDestination.duration(of: file.url)) ?? .nan
         if let problem = destination.lengthProblem(duration: seconds) { throw previewError(problem) }
@@ -1934,14 +1935,19 @@ struct ContentView: View {
         }
         try validatePreviewFile(file)
         guard let data, let url = destination.pasteboardDestination,
-              let item = destination.pasteboardItem(video: data, bundleID: Bundle.main.bundleIdentifier ?? "") else { return false }
+              let item = destination.pasteboardItem(video: data, bundleID: Bundle.main.bundleIdentifier ?? "") else {
+            NaiseShareReport.add("Direct route: video format or size not accepted")
+            return false
+        }
         let board = UIPasteboard.general
         board.setItems([item], options: [.expirationDate: Date().addingTimeInterval(300), .localOnly: true])
         let change = board.changeCount
         // Never let an https link fall back to Safari without the video.
         let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
             url.scheme == "https" ? [.universalLinksOnly: true] : [:]
-        if await UIApplication.shared.open(url, options: options) { return true }
+        let opened = await UIApplication.shared.open(url, options: options)
+        NaiseShareReport.add("Direct route: \(data.count) bytes ready, app opened \(opened)")
+        if opened { return true }
         if board.changeCount == change { board.items = [] }
         guard editorRequest?.id == requestID, scenePhase == .active else {
             throw previewError("Sharing was interrupted. Try again.")

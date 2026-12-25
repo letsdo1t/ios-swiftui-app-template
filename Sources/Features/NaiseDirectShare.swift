@@ -56,7 +56,9 @@ enum NaiseShareDestination: String, CaseIterable, Identifiable {
     /// Opened after the video is on the pasteboard. TikTok reads from Photos instead.
     var pasteboardDestination: URL? {
         switch self {
-        case .instagramReels, .facebookReels, .facebookStory: return installedChecks.first
+        case .instagramReels, .facebookReels: return installedChecks.first
+        // The app ID goes in the pasteboard, as Meta documents, and in the link like Instagram Story.
+        case .facebookStory: return URL(string: "facebook-stories://share?source_application=\(Self.metaAppID)")
         case .instagramStory: return NaiseInstagramStory.destination(for: "Instagram")
         case .whatsAppStatus: return URL(string: "https://wa.me/media-share-external")
         case .whatsAppChat, .tikTokPost: return nil
@@ -83,7 +85,8 @@ enum NaiseShareDestination: String, CaseIterable, Identifiable {
         case .instagramStory:
             return Limits(seconds: 0...20, maxBytes: size("Instagram"), maxShortSide: 1080)
         case .facebookStory:
-            return Limits(seconds: 0...20, maxBytes: size("Facebook"), maxShortSide: nil)
+            // Same 1080p copy as Facebook Reels, which is the version proven on a device.
+            return Limits(seconds: 0...20, maxBytes: size("Facebook"), maxShortSide: 1080)
         case .whatsAppStatus:
             return Limits(seconds: 0...Double.greatestFiniteMagnitude, maxBytes: size("WhatsApp"), maxShortSide: nil)
         case .tikTokPost:
@@ -200,8 +203,13 @@ enum NaiseTikTokShare {
     static func open(localIdentifier: String) -> Bool {
         let request = TikTokShareRequest(localIdentifiers: [localIdentifier], mediaType: .video, redirectURI: redirectURI)
         pending = request
-        return request.send { _ in
-            Task { @MainActor in pending = nil }
+        return request.send { response in
+            let share = response as? TikTokShareResponse
+            let result = "TikTok reply: \(share?.errorCode.rawValue ?? -1) \(share?.shareState.rawValue ?? -1)"
+            Task { @MainActor in
+                NaiseShareReport.add(result)
+                pending = nil
+            }
         }
     }
 
