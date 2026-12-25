@@ -1010,7 +1010,6 @@ struct ContentView: View {
     @State private var inputURL: URL?
     @State private var outputs = NaiseResultFiles()
     @State private var clip = NaiseClipInfo()
-    @State private var importDiagnostic = ""
     @State private var platform = ""
     @State private var resultPlatform = ""
     @State private var resultFPS = 0
@@ -1301,7 +1300,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 50)
             .background { glass(Capsule()) }
-        }.buttonStyle(.plain)
+        }.buttonStyle(NaisePressStyle())
     }
 
     private func navCircle(_ symbol: String, size: CGFloat = 17, action: @escaping () -> Void) -> some View {
@@ -1508,12 +1507,7 @@ struct ContentView: View {
 
     private var homeHeader: some View {
         HStack(spacing: 8) {
-            Text("Video Enhancement")
-                .font(.system(size: 21, weight: .semibold))
-                .tracking(-0.45)
-                .lineLimit(1)
-                .minimumScaleFactor(0.84)
-                .accessibilityAddTraits(.isHeader)
+            NaiseHomeTitle(mode: seasonalBackgroundMode, isDark: dark)
             Spacer(minLength: 2)
             Button { showPremium = true } label: {
                 HStack(spacing: 5) {
@@ -1522,32 +1516,34 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 44)
-                .background { glass(Capsule()) }
+                .background {
+                    glass(Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.55 : 1), .white.opacity(0.08)],
+                                                                  startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                        }
+                }
             }
             .buttonStyle(NaisePressStyle())
+            .naiseShine(Capsule(), active: !processing)
             navCircle("gearshape", size: 18) { settings = true }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: NaiseHomeTitle.height)
         .naiseReveal(revealed, 0)
     }
 
     private func homeScreen(availableHeight: CGFloat) -> some View {
         // The metadata card remains readable and the import hero takes the
         // remaining safe-area height. Smaller phones can still scroll naturally.
-        let heroHeight = NaiseScreenLayout.homeHeroHeight(availableHeight: availableHeight,
+        // The layout helper assumes a 44-point header; the title is taller.
+        let titleExtra = NaiseHomeTitle.height - 44
+        let heroHeight = NaiseScreenLayout.homeHeroHeight(availableHeight: availableHeight - titleExtra,
                                                           hasVideo: inputURL != nil,
-                                                          hasDiagnostic: !importDiagnostic.isEmpty)
+                                                          hasDiagnostic: false)
         return VStack(spacing: 12) {
             homeHeader
             homeImportCard(minimumHeight: heroHeight)
             homeMetadataCard
-            if !importDiagnostic.isEmpty {
-                Text(importDiagnostic)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
     }
 
@@ -2024,95 +2020,202 @@ struct ContentView: View {
     }
 
     private var serverSettings: some View {
-        NavigationStack {
-            Form {
-                Section("Appearance") {
-                    Picker("Appearance", selection: $appearanceRaw) {
-                        ForEach(NaiseAppearance.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
+        ScrollView {
+            VStack(spacing: 18) {
+                settingsHeader
+                settingsGroup("Appearance") { appearancePicker }
+                settingsGroup("Festive Theme") { festiveThemeRow }
+                settingsGroup("Server") {
+                    VStack(spacing: 0) {
+                        settingsRow("link") {
+                            TextField("https://your-tunnel.trycloudflare.com", text: $serverURL)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                                .accessibilityLabel("Server address")
+                        }
+                        settingsDivider
+                        settingsRow("key.fill") {
+                            SecureField("X-API-Key (required)", text: $serverToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
                         }
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
+                    .disabled(clearingCache)
                 }
-                Section("Seasonal Background") {
-                    Picker("Theme", selection: $seasonalBackgroundMode) {
-                        Text("Auto").tag("auto")
-                        Text("Off").tag("off")
-                        ForEach(NaiseFestiveTheme.allCases) { festival in
-                            Text(festival.title).tag(festival.rawValue)
-                        }
-                    }
-                    .pickerStyle(.navigationLink)
-                    Text("Auto follows Malaysian celebration dates. Off restores the original background. Select a theme to preview it anytime.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section("Private backend") {
-                    TextField("https://your-tunnel.trycloudflare.com", text: $serverURL)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .disabled(clearingCache)
-                    SecureField("X-API-Key (required)", text: $serverToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(clearingCache)
-                    Text("Quick Tunnel addresses can change when restarted. Only use a server you control.").font(.caption)
-                }
-                Section("Storage & Cache") {
-                    Button {
-                        confirmingClearCache = true
-                    } label: {
-                        HStack {
-                            Text(clearingCache ? "Clearing Cache…" : "Clear Cache")
-                            Spacer()
-                            if clearingCache {
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(!canClearTemporaryCache)
-                    .confirmationDialog(
-                        "Clear all temporary cache?",
-                        isPresented: $confirmingClearCache,
-                        titleVisibility: .visible
-                    ) {
-                        Button("Clear Cache", role: .destructive) {
-                            Task { await clearTemporaryCache() }
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, saved songs, app settings and active server jobs are not deleted.")
-                    }
-                    Text("Works offline on this iPhone. When the server is reachable, completed server jobs are also cleared.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let cacheStatus {
-                        Text(cacheStatus)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(cacheStatus)
-                    }
-                }
-                Section("Processing") {
-                    Text("Resolution and FPS are sent to the backend. RIFE/NVENC and HDR behavior depend on the Windows backend, not the UI.")
-                }
-            }.navigationTitle("Naise+ Settings").toolbar {
-                Button("Done") {
-                    let token = serverToken.trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
-
-                    if NaiseKeychain.save(token) {
-                        serverToken = token
-                        settings = false
-                    } else {
-                        failure = "Could not save API key securely."
-                    }
-                }
-                .disabled(clearingCache)
+                settingsGroup("Storage") { clearCacheRow }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .foregroundStyle(theme.ink)
+        .tint(theme.accent)
+        .presentationDetents([.height(590), .large])
+        .presentationBackground {
+            LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
         }
         .interactiveDismissDisabled(clearingCache)
+    }
+
+    private var settingsHeader: some View {
+        HStack {
+            Text("Settings")
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.7)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button {
+                let token = serverToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                if NaiseKeychain.save(token) {
+                    serverToken = token
+                    settings = false
+                } else {
+                    failure = "Could not save API key securely."
+                }
+            } label: {
+                Text("Done")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.onMetal)
+                    .padding(.horizontal, 20)
+                    .frame(height: 44)
+                    .background {
+                        Capsule().fill(theme.metalGradient)
+                            .overlay { Capsule().strokeBorder(theme.highlight, lineWidth: 1) }
+                    }
+            }
+            .buttonStyle(NaisePressStyle())
+            .disabled(clearingCache)
+        }
+    }
+
+    /// Icon-only choice: follow the system, light, dark.
+    private var appearancePicker: some View {
+        HStack(spacing: 6) {
+            ForEach(NaiseAppearance.allCases) { mode in
+                let selected = appearanceRaw == mode.rawValue
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { appearanceRaw = mode.rawValue }
+                } label: {
+                    Image(systemName: mode.symbol)
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(selected ? theme.onMetal : theme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background { if selected { Capsule().fill(theme.metalGradient) } }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(NaisePressStyle())
+                .accessibilityLabel(mode.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(6)
+    }
+
+    private var festiveThemeRow: some View {
+        Menu {
+            Picker("Theme", selection: $seasonalBackgroundMode) {
+                Text("Auto").tag("auto")
+                Text("Off").tag("off")
+                ForEach(NaiseFestiveTheme.allCases) { festival in
+                    Text(festival.title).tag(festival.rawValue)
+                }
+            }
+        } label: {
+            settingsRow("sparkles") {
+                Text(festiveThemeTitle)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Festive theme")
+        .accessibilityValue(festiveThemeTitle)
+    }
+
+    private var festiveThemeTitle: String {
+        switch seasonalBackgroundMode {
+        case "auto": return "Auto"
+        case "off": return "Off"
+        default: return NaiseFestiveTheme(rawValue: seasonalBackgroundMode)?.title ?? "Auto"
+        }
+    }
+
+    private var clearCacheRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                confirmingClearCache = true
+            } label: {
+                settingsRow("trash") {
+                    Text(clearingCache ? "Clearing Cache…" : "Clear Cache")
+                    Spacer(minLength: 8)
+                    if clearingCache { ProgressView() }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(NaisePressStyle())
+            .opacity(canClearTemporaryCache || clearingCache ? 1 : 0.45)
+            .disabled(!canClearTemporaryCache)
+            .confirmationDialog(
+                "Clear all temporary cache?",
+                isPresented: $confirmingClearCache,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Cache", role: .destructive) {
+                    Task { await clearTemporaryCache() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, saved songs, app settings and active server jobs are not deleted.")
+            }
+            if let cacheStatus {
+                settingsDivider
+                Text(cacheStatus)
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
+        }
+    }
+
+    private var settingsDivider: some View {
+        Rectangle().fill(theme.ink.opacity(0.10)).frame(height: 1).padding(.leading, 50)
+    }
+
+    private func settingsRow<Content: View>(_ symbol: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.secondary)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            content()
+        }
+        .font(.system(size: 16))
+        .foregroundStyle(theme.ink)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+    }
+
+    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(theme.secondary)
+                .padding(.leading, 6)
+                .accessibilityAddTraits(.isHeader)
+            content()
+                .frame(maxWidth: .infinity)
+                .background { glass(RoundedRectangle(cornerRadius: 26, style: .continuous)) }
+        }
     }
 
     private var canClearTemporaryCache: Bool {
@@ -2139,7 +2242,6 @@ struct ContentView: View {
         pendingPreviewJob = ""
         inputURL = nil
         clip = NaiseClipInfo()
-        importDiagnostic = ""
         resultPlatform = ""
         resultFPS = 0
         progress = 0
@@ -2258,14 +2360,11 @@ struct ContentView: View {
         do {
             let originalURL = try await originalPhotoVideoURL(for: result.assetIdentifier)
             let url: URL
-            let sourceLabel: String
 
             if let originalURL {
                 url = originalURL
-                sourceLabel = "Photos asset resource"
             } else {
                 url = try await copyPickerVideo(from: result.itemProvider)
-                sourceLabel = "PHPicker current representation"
             }
             importedURL = url
 
@@ -2333,7 +2432,6 @@ struct ContentView: View {
                 originalBytes: originalBytes
             )
 
-            importDiagnostic = sourceLabel
             platform = ""
             resolution = ""
             selectedFPS = 0
@@ -2971,8 +3069,13 @@ struct NaisePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            // Quick to sink, springy on release. Runs only on touch, never in a loop.
+            .animation(reduceMotion ? nil : configuration.isPressed
+                       ? .easeOut(duration: 0.10)
+                       : .spring(response: 0.38, dampingFraction: 0.52), value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light), trigger: configuration.isPressed) { _, pressed in pressed }
     }
 }
 
@@ -3066,8 +3169,13 @@ private struct NaiseMicroPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            // Quick to sink, springy on release. Runs only on touch, never in a loop.
+            .animation(reduceMotion ? nil : configuration.isPressed
+                       ? .easeOut(duration: 0.10)
+                       : .spring(response: 0.38, dampingFraction: 0.52), value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light), trigger: configuration.isPressed) { _, pressed in pressed }
     }
 }
 
@@ -3492,6 +3600,65 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    static func resolve(mode: String, on now: Date) -> NaiseFestiveTheme? {
+        switch mode {
+        case "off": return nil
+        case "auto": return automatic(on: now)
+        default: return NaiseFestiveTheme(rawValue: mode)
+        }
+    }
+
+    /// Motifs people expect in one color keep it in every theme; others use the theme palette.
+    static func naturalTint(_ glyph: String, isDark: Bool) -> Color? {
+        switch glyph {
+        case "naise.bungaraya", "naise.lantern", "flag.fill":
+            return isDark ? Color(red: 0.86, green: 0.26, blue: 0.33) : Color(red: 0.67, green: 0.15, blue: 0.23)
+        case "naise.masjid", "naise.ketupat", "naise.feather", "leaf.fill", "leaf":
+            return isDark ? Color(red: 0.20, green: 0.65, blue: 0.43) : Color(red: 0.07, green: 0.40, blue: 0.25)
+        case "naise.moonstar", "naise.kudam", "naise.padi", "naise.mooncake", "naise.candle":
+            return isDark ? Color(red: 0.90, green: 0.70, blue: 0.32) : Color(red: 0.56, green: 0.38, blue: 0.08)
+        case "naise.pelita", "naise.diya", "flame.fill":
+            return isDark ? Color(red: 0.94, green: 0.48, blue: 0.16) : Color(red: 0.68, green: 0.31, blue: 0.08)
+        case "naise.lotus":
+            return isDark ? Color(red: 0.93, green: 0.55, blue: 0.70) : Color(red: 0.68, green: 0.26, blue: 0.44)
+        case "naise.wau":
+            return isDark ? Color(red: 0.27, green: 0.48, blue: 0.88) : Color(red: 0.16, green: 0.34, blue: 0.67)
+        default: return nil
+        }
+    }
+
+    func titleEdge(isDark: Bool) -> Color {
+        let palette = colors(isDark: isDark)
+        switch self {
+        case .newYear, .aidilfitri, .maulidurRasul: return palette[1]
+        case .kaamatan: return palette[2]
+        case .malaysiaDay: return palette[3]
+        default: return palette[0]
+        }
+    }
+
+    // Three small ornaments beside the Home title, largest first.
+    var titleMotifs: [String] {
+        switch self {
+        case .christmas: return ["naise.treesnow", "naise.giftred", "naise.giftgreen"]
+        case .newYear: return ["sparkles", "star.fill", "sparkle"]
+        case .lunarNewYear: return ["naise.lantern", "naise.angpau", "naise.mandarin"]
+        case .ramadan: return ["naise.moonstar", "naise.masjid", "naise.pelita"]
+        case .aidilfitri: return ["naise.ketupat", "naise.duitraya", "naise.pelita"]
+        case .aidiladha: return ["naise.masjid", "naise.moonstar", "naise.duitraya"]
+        case .deepavali: return ["naise.kolam", "naise.diya", "naise.candle"]
+        case .thaipusam: return ["naise.kudam", "naise.feather", "flame.fill"]
+        case .wesak: return ["naise.lotus", "naise.lantern", "naise.candle"]
+        case .awalMuharram: return ["naise.moonstar", "star.fill", "sparkle"]
+        case .maulidurRasul: return ["naise.masjid", "naise.moonstar", "star.fill"]
+        case .merdeka: return ["flag.fill", "naise.bungaraya", "naise.moonstar"]
+        case .malaysiaDay: return ["naise.wau", "naise.bungaraya", "flag.fill"]
+        case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi"]
+        case .gawai: return ["naise.feather", "naise.padi", "leaf.fill"]
+        case .midAutumn: return ["naise.lantern", "naise.mooncake", "hare.fill"]
+        }
+    }
+
     // Small, familiar seasonal motifs; never enter the video composition.
     var glyphs: [String] {
         switch self {
@@ -3853,7 +4020,7 @@ private struct NaiseSeasonalGlyph: View {
 
 /// Owns calendar refresh and motion gating independently of ContentView's
 /// presentation/lifecycle modifier chain, keeping SwiftUI type inference small.
-private struct NaiseSeasonalLayer: View {
+struct NaiseSeasonalLayer: View {
     let mode: String
     let isDark: Bool
     let permitsMotion: Bool
@@ -3863,11 +4030,7 @@ private struct NaiseSeasonalLayer: View {
     @State private var now = Date()
 
     private var festival: NaiseFestiveTheme? {
-        switch mode {
-        case "off": return nil
-        case "auto": return NaiseFestiveTheme.automatic(on: now)
-        default: return NaiseFestiveTheme(rawValue: mode)
-        }
+        NaiseFestiveTheme.resolve(mode: mode, on: now)
     }
 
     var body: some View {
@@ -3886,6 +4049,83 @@ private struct NaiseSeasonalLayer: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Two-line Home title with ornaments for the active celebration. Static, so it costs nothing to keep on screen.
+private struct NaiseHomeTitle: View {
+    static let height: CGFloat = 80
+    let mode: String
+    let isDark: Bool
+
+    var body: some View {
+        let festival = NaiseFestiveTheme.resolve(mode: mode, on: Date())
+        let snowy = festival == .christmas
+        let edge: Color? = festival.map { snowy ? .white : $0.titleEdge(isDark: isDark) }
+        VStack(alignment: .leading, spacing: -4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    line("Video", edge: edge, snowy: snowy)
+                    if let festival { ornaments(festival) }
+                }
+                line("Video", edge: edge, snowy: snowy)
+            }
+            line("Enhancement", edge: edge, snowy: snowy)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Video Enhancement")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func line(_ text: String, edge: Color?, snowy: Bool) -> some View {
+        let colors: [Color]
+        if !isDark {
+            colors = [Color(red: 0.23, green: 0.25, blue: 0.28), Color(red: 0.08, green: 0.09, blue: 0.10)]
+        } else if snowy {
+            // Cooler silver, so the white snow stands out.
+            colors = [Color(red: 0.76, green: 0.80, blue: 0.85), Color(red: 0.53, green: 0.58, blue: 0.64)]
+        } else {
+            colors = [.white, Color(red: 0.66, green: 0.69, blue: 0.72)]
+        }
+        return ZStack {
+            if let edge {
+                // Raised copies color the top edge of every letter: snow at Christmas,
+                // the celebration's own color otherwise.
+                if snowy { label(text).foregroundStyle(edge).offset(y: -2.4) }
+                label(text).foregroundStyle(edge).offset(y: snowy ? -1.2 : -1.6)
+            }
+            label(text).foregroundStyle(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+        }
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 32, weight: .bold))
+            .tracking(-0.9)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+    }
+
+    private func ornaments(_ festival: NaiseFestiveTheme) -> some View {
+        let names = festival.titleMotifs
+        let colors = festival.colors(isDark: isDark)
+        let sizes: [CGFloat] = festival == .christmas ? [36, 21, 17] : [29, 25, 22]
+        return HStack(alignment: .bottom, spacing: festival == .christmas ? -3 : 2) {
+            ForEach(names.indices, id: \.self) { index in
+                NaiseSeasonalGlyph(name: names[index])
+                    .foregroundStyle(NaiseFestiveTheme.naturalTint(names[index], isDark: isDark)
+                                     ?? colors[index % colors.count])
+                    .scaleEffect(sizes[index] / 24)
+                    .frame(width: sizes[index], height: sizes[index])
+            }
+        }
+        .fixedSize()
+        .background(alignment: .bottom) {
+            if festival == .christmas {
+                Ellipse().fill(.white).frame(height: 9).padding(.horizontal, -5).offset(y: 4)
+            }
+        }
+        .padding(.bottom, 6)
     }
 }
 
@@ -3928,8 +4168,10 @@ private struct NaiseSeasonalBackground: View {
         return ZStack {
             ForEach(0..<count, id: \.self) { index in
                 let pose = festival.pose(index: index, count: count, seconds: seconds)
-                NaiseSeasonalGlyph(name: glyphs[index % glyphs.count])
-                    .foregroundStyle(colors[index % colors.count])
+                let glyph = glyphs[index % glyphs.count]
+                NaiseSeasonalGlyph(name: glyph)
+                    .foregroundStyle(NaiseFestiveTheme.naturalTint(glyph, isDark: isDark)
+                                     ?? colors[index % colors.count])
                     .scaleEffect(CGFloat(pose.scale))
                     .rotationEffect(.degrees(pose.degrees))
                     .opacity(strength * pose.opacity)
