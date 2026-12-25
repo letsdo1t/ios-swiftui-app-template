@@ -1,5 +1,10 @@
 import SwiftUI
 import UIKit
+import Combine
+
+extension Notification.Name {
+  static let naiseReplayWelcome = Self("naiseReplayWelcome")
+}
 
 /// Keeps the app portrait-only, except while the fullscreen result preview
 /// asks for landscape (16:9). See NaiseOrientation in ContentView.swift.
@@ -25,14 +30,30 @@ struct NaisePlusApp: App {
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
   @AppStorage("naiseOnboardingCompletedV1") private var onboardingCompleted = false
+  @State private var showLaunchWelcome = true
 
   var body: some Scene {
     WindowGroup {
       Group {
         if onboardingCompleted {
-          ContentView()
+          ZStack {
+            ContentView()
+              .allowsHitTesting(!showLaunchWelcome)
+              .accessibilityHidden(showLaunchWelcome)
+            if showLaunchWelcome {
+              NaiseLaunchWelcome { showLaunchWelcome = false }
+                .zIndex(1)
+                .transition(.opacity)
+            }
+          }
+          .onReceive(NotificationCenter.default.publisher(for: .naiseReplayWelcome)) { _ in
+            showLaunchWelcome = true
+          }
         } else {
-          NaiseOnboardingView { onboardingCompleted = true }
+          NaiseOnboardingView {
+            showLaunchWelcome = false
+            onboardingCompleted = true
+          }
         }
       }
       .preferredColorScheme((NaiseAppearance(rawValue: appearanceRaw) ?? .system).colorScheme)

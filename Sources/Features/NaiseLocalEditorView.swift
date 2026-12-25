@@ -6,14 +6,20 @@ import UniformTypeIdentifiers
 import UIKit
 import Combine
 
-enum NaiseEditorTool: String, CaseIterable, Identifiable {
-    case text = "Text", music = "Music", audio = "Audio"
+enum NaiseEditorTool: String, Identifiable {
+    case preview = "Preview", text = "Text", music = "Song", cut = "Cut"
+    case time = "Time", date = "Date", location = "Location"
+    static let editingTools: [Self] = [.text, .music, .cut, .time, .date, .location]
     var id: String { rawValue }
     var symbol: String {
         switch self {
+        case .preview: return "play.rectangle"
         case .text: return "textformat"
         case .music: return "music.note"
-        case .audio: return "waveform"
+        case .cut: return "scissors"
+        case .time: return "clock"
+        case .date: return "calendar"
+        case .location: return "mappin.and.ellipse"
         }
     }
 }
@@ -64,11 +70,8 @@ private struct NaiseEditorText: Equatable {
 
     // One rasterizer serves both the live overlay and the final composition.
     // Normalized coordinates are relative to the actual displayed video, not the phone.
-    @MainActor func image(size: CGSize) -> UIImage? {
-        guard hasText, size.width >= 1, size.height >= 1 else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
+    @MainActor func draw(size: CGSize, context: CGContext) {
+        guard hasText, size.width >= 1, size.height >= 1 else { return }
         let unit = min(size.width, size.height)
         let pointSize = max(8, unit * CGFloat(scale))
         let style = NSMutableParagraphStyle()
@@ -88,17 +91,60 @@ private struct NaiseEditorText: Equatable {
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         let height = min(size.height * 0.9, ceil(measured.height + 2))
         let rect = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
-        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
-            let context = renderer.cgContext
-            context.translateBy(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
-            context.rotate(by: CGFloat(radians))
-            if background {
-                UIColor.black.withAlphaComponent(0.55).setFill()
-                UIBezierPath(roundedRect: rect.insetBy(dx: -pointSize * 0.12, dy: -pointSize * 0.12),
-                             cornerRadius: pointSize * 0.16).fill()
-            }
-            string.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
+        context.rotate(by: CGFloat(radians))
+        if background {
+            UIColor.black.withAlphaComponent(0.55).setFill()
+            UIBezierPath(roundedRect: rect.insetBy(dx: -pointSize * 0.12, dy: -pointSize * 0.12),
+                         cornerRadius: pointSize * 0.16).fill()
         }
+        string.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+    }
+
+    static func stamp(y: Double) -> Self {
+        var item = Self()
+        item.scale = 0.038
+        item.x = 0.49
+        item.y = y
+        item.alignment = 0
+        return item
+    }
+
+    @MainActor static func render(_ overlays: [Self], size: CGSize) -> UIImage? {
+        guard overlays.contains(where: { $0.hasText }), size.width >= 1, size.height >= 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            for overlay in overlays { overlay.draw(size: size, context: renderer.cgContext) }
+        }
+    }
+}
+
+/// Start and end are in source-video seconds, never output aspect ratio.
+struct NaiseEditorTrim: Equatable {
+    var start: Double = 0
+    var end: Double? = nil
+    var changed: Bool { start > 0 || end != nil }
+
+    func range(in full: CMTimeRange, frameRate: Double) throws -> CMTimeRange {
+        let duration = full.duration.seconds
+        guard duration.isFinite, duration > 0, frameRate.isFinite, frameRate > 0,
+              start.isFinite, (end ?? duration).isFinite else {
+            throw naiseEditorError("Invalid trim range.")
+        }
+        if !changed { return full }
+        let rate = CMTimeScale(max(1, min(120, frameRate.rounded())))
+        let minimum = min(duration, 1 / Double(rate))
+        let boundedStart = max(0, min(start, duration - minimum))
+        let boundedEnd = max(boundedStart + minimum, min(end ?? duration, duration))
+        let offset = CMTime(seconds: boundedStart, preferredTimescale: rate)
+        let finish = CMTimeMinimum(full.duration, CMTime(seconds: boundedEnd, preferredTimescale: rate))
+        let length = finish - offset
+        guard length > .zero else { throw naiseEditorError("Choose a longer clip.") }
+        return CMTimeRange(start: full.start + offset, duration: length)
     }
 }
 
@@ -197,16 +243,30 @@ struct NaiseLocalEditorView: View {
     let onApply: (NaiseLocalOutput) -> Bool
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tool: NaiseEditorTool
     @State private var overlay = NaiseEditorText()
+    @State private var timeOverlay = NaiseEditorText.stamp(y: 0.71)
+    @State private var dateOverlay = NaiseEditorText.stamp(y: 0.76)
+    @State private var locationOverlay = NaiseEditorText.stamp(y: 0.81)
+    @State private var timeValue = Date()
+    @State private var dateValue = Date()
+    @State private var trim = NaiseEditorTrim()
+    @State private var sourceDuration = 0.0
+    @State private var showSongLibrary = false
+    @State private var librarySearch = ""
+    @State private var libraryFilter = "Recent"
+    @State private var deleteSong: NaiseSavedSong?
+    @State private var manualLocation = ""
+    @State private var showManualLocation = false
+    @StateObject private var library = NaiseSongLibrary()
+    @StateObject private var location = NaiseEditorLocation()
     @State private var mix = NaiseEditorMix()
     @State private var player = AVPlayer()
     @State private var showingAudioPicker = false
     @State private var audioVideoSelection: PhotosPickerItem?
     @State private var importingVideoAudio = false
     @State private var songName = ""
-    @State private var importedSongs: Set<URL> = []
     @State private var songDuration = 0.0
     @State private var waveform: [CGFloat] = []
     @State private var duration = 0.0
@@ -232,52 +292,62 @@ struct NaiseLocalEditorView: View {
         _tool = State(initialValue: request.tool)
     }
 
-    private var changed: Bool { mix.changed || overlay.hasText }
+    private var overlays: [NaiseEditorText] { [overlay, timeOverlay, dateOverlay, locationOverlay] }
+    private var changed: Bool { mix.changed || trim.changed || overlays.contains(where: { $0.hasText }) }
+    private var theme: NaiseTheme { NaiseTheme(isDark: true) }
+    private var activeOverlay: Binding<NaiseEditorText>? {
+        switch tool {
+        case .text: return $overlay
+        case .time: return $timeOverlay
+        case .date: return $dateOverlay
+        case .location: return $locationOverlay
+        default: return nil
+        }
+    }
+    private struct PreviewSettings: Equatable {
+        let mix: NaiseEditorMix
+        let trim: NaiseEditorTrim
+    }
     private var ratio: CGFloat { CGFloat(request.source.width) / CGFloat(max(1, request.source.height)) }
     private var maxSongStart: Double { max(0, songDuration - min(duration, songDuration)) }
-    private var ink: Color { scheme == .dark ? .white : .black }
+    private var ink: Color { .white }
     private var typingOnVideo: Bool { tool == .text && editingText }
 
     var body: some View {
-        GeometryReader { geo in
-            if tool == .text {
-                immersiveTextEditor
-            } else {
-                let wide = geo.size.width > 600 && geo.size.width > geo.size.height
-                VStack(spacing: 10) {
-                    header
-                    if wide {
-                        HStack(alignment: .top, spacing: 12) {
-                            preview().frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(!exporting)
-                            ScrollView { VStack(spacing: 12) { toolbar; controls } }
-                                .frame(width: min(340, geo.size.width * 0.47))
-                        }
-                    } else {
-                        GeometryReader { space in
-                            let available = max(0, space.size.height - 81)
-                            let previewFloor = min(CGFloat(140), available * 0.38)
-                            let panelHeight = min(preferredPanelHeight, max(0, available - previewFloor))
-                            VStack(spacing: 10) {
-                                preview()
-                                    .frame(height: max(0, available - panelHeight))
-                                    .allowsHitTesting(!exporting)
-                                toolbar.frame(height: 61)
-                                ScrollView { controls }
-                                    .scrollIndicators(.visible)
-                                    .scrollBounceBehavior(.basedOnSize)
-                                    .frame(height: panelHeight)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    if exporting { exportStatus }
-                }
-                .padding(12)
+        immersiveEditor
+        .preferredColorScheme(.dark)
+        .background(Color.black.ignoresSafeArea())
+        .onAppear {
+            NaiseOrientation.lock(landscape: request.source.width > request.source.height)
+        }
+        .task {
+            if request.tool == .music && mix.songURL == nil {
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled && tool == .music && mix.songURL == nil { showSongLibrary = true }
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                NaiseOrientation.lock(landscape: request.source.width > request.source.height)
+            } else if phase == .background { player.pause() }
+        }
+        .onChange(of: location.label) { _, label in
+            if let label { locationOverlay.value = label }
+        }
+        .onChange(of: location.error) { _, message in
+            if let message { errorMessage = message }
+        }
+        .sheet(isPresented: $showSongLibrary) { songLibrarySheet }
+        .alert("Location", isPresented: $showManualLocation) {
+            TextField("Enter a place", text: $manualLocation)
+            Button("Add") { locationOverlay.value = manualLocation.trimmingCharacters(in: .whitespacesAndNewlines) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Only the label you choose is added to the video.")
+        }
         // Let the system keyboard cover the full-size text canvas instead of
-        // reducing its proposed layout height. Music/Audio retain their own layout.
-        .ignoresSafeArea(.keyboard, edges: tool == .text ? .bottom : [])
+        // reducing its proposed layout height.
+        .ignoresSafeArea(.keyboard, edges: tool == .text || tool == .location ? .bottom : [])
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             if let value = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
                 keyboardFrame = value.cgRectValue
@@ -286,14 +356,10 @@ struct NaiseLocalEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardFrame = .null
         }
-        .background {
-            LinearGradient(colors: scheme == .dark ? [Color(white: 0.16), .black] : [Color(white: 0.92), .white],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-        }
-        .foregroundStyle(ink)
-        .tint(ink)
+        .foregroundStyle(.white)
+        .tint(.white)
         .interactiveDismissDisabled(true)
-        .task(id: mix) { await refreshPreview() }
+        .task(id: PreviewSettings(mix: mix, trim: trim)) { await refreshPreview() }
         .task {
             while !Task.isCancelled {
                 if !scrubbing {
@@ -305,12 +371,11 @@ struct NaiseLocalEditorView: View {
             }
         }
         .onDisappear {
-            player.pause()
-            player.replaceCurrentItem(with: nil)
-            for url in importedSongs { try? FileManager.default.removeItem(at: url) }
-        }
-        .fileImporter(isPresented: $showingAudioPicker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
-            Task { await importSong(result) }
+            if !showSongLibrary {
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                location.cancel()
+            }
         }
         .onChange(of: audioVideoSelection) { _, selected in
             guard let selected else { return }
@@ -321,7 +386,7 @@ struct NaiseLocalEditorView: View {
             importingVideoAudio = true
             Task { await importVideoSong(selected) }
         }
-        .alert("Editor", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("Editor", isPresented: Binding(get: { errorMessage != nil && !showSongLibrary }, set: { if !$0 && !showSongLibrary { errorMessage = nil } })) {
             Button("OK", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .confirmationDialog("Discard these edits?", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -343,7 +408,7 @@ struct NaiseLocalEditorView: View {
         return max(0, min(frame.height, frame.maxY - keyboardFrame.minY))
     }
 
-    private var immersiveTextEditor: some View {
+    private var immersiveEditor: some View {
         GeometryReader { space in
             // Also retain the last keyboard-free canvas height as a fallback
             // for hosting controllers that still report a reduced proposal.
@@ -360,10 +425,7 @@ struct NaiseLocalEditorView: View {
                     .allowsHitTesting(!exporting)
                 VStack(spacing: 8) {
                     header
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 13)
-                        .background(.black.opacity(0.52), in: Capsule())
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.top, 6)
                     Spacer(minLength: 0)
                     if typingOnVideo {
@@ -375,21 +437,10 @@ struct NaiseLocalEditorView: View {
                                 .padding(.bottom, obstruction + 4)
                         }
                     } else {
-                        if canvasSize.width > 600 {
-                            HStack {
-                                Spacer(minLength: 0)
-                                ScrollView { textCanvasControls }
-                                    .scrollBounceBehavior(.basedOnSize)
-                                    .frame(width: min(320, canvasSize.width * 0.47),
-                                           height: min(245, max(100, canvasSize.height - 76)))
-                            }
-                            .padding(.trailing, 12)
+                        editorDock(wide: canvasSize.width > canvasSize.height,
+                                   availableHeight: canvasSize.height)
+                            .padding(.horizontal, 12)
                             .padding(.bottom, 8)
-                        } else {
-                            textCanvasControls
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 8)
-                        }
                     }
                 }
                 .frame(width: canvasSize.width, height: canvasSize.height)
@@ -403,11 +454,21 @@ struct NaiseLocalEditorView: View {
         }
     }
 
-    private var textCanvasControls: some View {
-        VStack(spacing: 6) {
+    private func editorDock(wide: Bool, availableHeight: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            if tool != .preview {
+                ScrollView {
+                    controls
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.visible)
+                .frame(maxHeight: min(wide ? 146 : 230, max(85, availableHeight - 170)))
+                .frame(maxWidth: wide ? 440 : 560)
+            }
             playbackBar
+                .frame(maxWidth: 1100)
             toolbar
-            controls
+                .frame(maxWidth: 650)
             if exporting { exportStatus }
         }
     }
@@ -445,36 +506,42 @@ struct NaiseLocalEditorView: View {
         .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 15))
     }
 
-    private var preferredPanelHeight: CGFloat {
-        switch tool {
-        case .text: return 182
-        case .music: return mix.songURL != nil ? 365 : (importing ? 162 : 126)
-        case .audio: return 132
-        }
-    }
-
     private var header: some View {
-        HStack {
-            Button("Cancel") {
-                editingText = false
-                if changed { confirmDiscard = true } else { dismiss() }
-            }.disabled(exporting || importing)
-            Spacer()
-            Text(tool.rawValue).font(.headline)
-            Spacer()
-            Button(typingOnVideo ? "Done" : changed ? "Apply" : "Done") {
-                if typingOnVideo {
-                    // Finish typing, not the entire edit. Let the user position and
-                    // style the text, listen to music, and apply when satisfied.
+        ZStack {
+            Text("Preview").font(.system(size: 19, weight: .semibold))
+                .shadow(color: .black.opacity(0.7), radius: 4)
+            HStack {
+                Button {
                     editingText = false
-                    return
+                    if changed { confirmDiscard = true } else { dismiss() }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .overlay { Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1) }
                 }
-                if changed { Task { await export() } } else { dismiss() }
+                .accessibilityLabel("Close preview")
+                .disabled(exporting || importing)
+                Spacer()
+                Button("Done") {
+                    if typingOnVideo {
+                        editingText = false
+                        return
+                    }
+                    if changed { Task { await export() } } else { dismiss() }
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 20)
+                .frame(height: 44)
+                .background { Capsule().fill(theme.metalGradient) }
+                .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 1) }
+                .disabled(exporting || importing || (!ready && !typingOnVideo))
             }
-            .fontWeight(.semibold)
-            .disabled(exporting || importing || (!ready && !typingOnVideo))
         }
-        .frame(height: 42)
+        .buttonStyle(NaisePressStyle())
+        .frame(height: 44)
     }
 
     private func preview(showPlaybackControls: Bool = true) -> some View {
@@ -492,27 +559,27 @@ struct NaiseLocalEditorView: View {
                 Color.black
                 ZStack {
                     NaisePlayerSurface(player: player)
-                    if !typingOnVideo, let image = overlay.image(size: size) {
+                    if let image = NaiseEditorText.render(typingOnVideo ? Array(overlays.dropFirst()) : overlays, size: size) {
                         Image(uiImage: image).resizable().allowsHitTesting(false)
                     }
-                    if tool == .text, overlay.hasText, !typingOnVideo {
+                    if let active = activeOverlay, active.wrappedValue.hasText, !typingOnVideo {
                         Color.clear.contentShape(Rectangle())
                             .gesture(DragGesture().onChanged { change in
-                                if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(overlay.x), y: CGFloat(overlay.y)) }
+                                if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(active.wrappedValue.x), y: CGFloat(active.wrappedValue.y)) }
                                 guard let origin = dragOrigin else { return }
-                                overlay.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / width)))
-                                overlay.y = min(0.95, max(0.05, Double(origin.y + change.translation.height / height)))
+                                active.wrappedValue.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / width)))
+                                active.wrappedValue.y = min(0.95, max(0.05, Double(origin.y + change.translation.height / height)))
                             }.onEnded { _ in dragOrigin = nil })
                             .simultaneousGesture(MagnificationGesture().onChanged { value in
-                                if startScale == nil { startScale = overlay.scale }
-                                overlay.scale = min(0.20, max(0.025, (startScale ?? overlay.scale) * Double(value)))
+                                if startScale == nil { startScale = active.wrappedValue.scale }
+                                active.wrappedValue.scale = min(0.20, max(0.025, (startScale ?? active.wrappedValue.scale) * Double(value)))
                             }.onEnded { _ in startScale = nil })
                             .simultaneousGesture(RotationGesture().onChanged { angle in
-                                if startRotation == nil { startRotation = overlay.radians }
-                                overlay.radians = (startRotation ?? overlay.radians) + angle.radians
+                                if startRotation == nil { startRotation = active.wrappedValue.radians }
+                                active.wrappedValue.radians = (startRotation ?? active.wrappedValue.radians) + angle.radians
                             }.onEnded { _ in startRotation = nil })
                             .onTapGesture { beginTyping() }
-                            .accessibilityLabel("Tap to edit, drag, pinch or rotate text")
+                            .accessibilityLabel("Drag, pinch or rotate selected overlay")
                             .accessibilityAction { beginTyping() }
                     } else if tool == .text && !editingText {
                         Button { beginTyping() } label: {
@@ -525,8 +592,6 @@ struct NaiseLocalEditorView: View {
                         .buttonStyle(.plain)
                     }
                     if tool == .text {
-                        // This field stays mounted while entering and leaving focus.
-                        // It is positioned within the fitted video, not below it.
                         canvasTextField(size: size, visibleBottom: visibleTextBottom)
                     }
                 }.frame(width: width, height: height).clipped()
@@ -537,7 +602,6 @@ struct NaiseLocalEditorView: View {
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 18))
         }
     }
 
@@ -606,26 +670,34 @@ struct NaiseLocalEditorView: View {
 
     private var toolbar: some View {
         HStack(spacing: 0) {
-            ForEach(NaiseEditorTool.allCases) { item in
+            ForEach(NaiseEditorTool.editingTools) { item in
                 Button {
-                    if item == .text && tool == .text {
-                        beginTyping()
+                    editingText = false
+                    dragOrigin = nil; startScale = nil; startRotation = nil
+                    if tool == item {
+                        tool = .preview
                     } else {
-                        editingText = false
                         tool = item
+                        if item == .music && mix.songURL == nil {
+                            player.pause()
+                            showSongLibrary = true
+                        }
                     }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: item.symbol).font(.system(size: 21, weight: .medium))
-                        Text(item.rawValue).font(.caption)
+                        Text(item.rawValue).font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity).frame(height: 53)
                     .background {
-                        if tool == item { RoundedRectangle(cornerRadius: 12).fill(ink.opacity(0.13)) }
+                        if tool == item { RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.19)) }
                     }
-                }.buttonStyle(.plain)
+                }.buttonStyle(NaisePressStyle())
             }
-        }.padding(4).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17))
+        }
+        .padding(5)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.28), lineWidth: 1) }
         .disabled(exporting || importing)
     }
 
@@ -668,18 +740,20 @@ struct NaiseLocalEditorView: View {
                     }.accessibilityLabel("Reset text")
                 }
                 HStack { Image(systemName: "textformat.size"); Slider(value: $overlay.scale, in: 0.025...0.20) }
+            case .preview:
+                EmptyView()
             case .music:
                 Button {
-                    showingAudioPicker = true
+                    player.pause()
+                    showSongLibrary = true
                 } label: {
                     HStack {
                         Image(systemName: "music.note")
-                        Text(songName.isEmpty ? "Choose song from Files" : songName).lineLimit(1)
+                        Text(songName.isEmpty ? "Choose song" : songName).lineLimit(1)
                         Spacer()
-                        Image(systemName: "plus")
+                        Image(systemName: "music.note.list")
                     }.padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain)
-                videoAudioPicker
                 if importing { ProgressView(importingVideoAudio ? "Extracting audio…" : "Loading song…") }
                 if mix.songURL != nil {
                     waveformView
@@ -696,14 +770,261 @@ struct NaiseLocalEditorView: View {
                     valueSlider("Fade out", value: $mix.fadeOut, range: 0...5, suffix: "s")
                     Button("Remove song", role: .destructive) { removeSong() }.font(.caption)
                 }
-            case .audio:
                 Toggle("Mute original audio", isOn: Binding(get: { mix.originalVolume == 0 }, set: { mix.originalVolume = $0 ? 0 : 1 }))
                 valueSlider("Original volume", value: $mix.originalVolume, range: 0...1, suffix: "%", multiplier: 100)
+            case .cut:
+                trimControls
+            case .time:
+                HStack {
+                    DatePicker("Time", selection: $timeValue, displayedComponents: .hourAndMinute)
+                        .datePickerStyle(.compact)
+                    Button("Add") { timeOverlay.value = timeValue.formatted(date: .omitted, time: .shortened) }
+                }
+                Button("Use current time") {
+                    timeValue = Date()
+                    timeOverlay.value = timeValue.formatted(date: .omitted, time: .shortened)
+                }
+                stampStyle($timeOverlay)
+            case .date:
+                HStack {
+                    DatePicker("Date", selection: $dateValue, displayedComponents: .date)
+                        .datePickerStyle(.compact)
+                    Button("Add") { dateOverlay.value = dateValue.formatted(date: .abbreviated, time: .omitted) }
+                }
+                Button("Use today's date") {
+                    dateValue = Date()
+                    dateOverlay.value = dateValue.formatted(date: .abbreviated, time: .omitted)
+                }
+                stampStyle($dateOverlay)
+            case .location:
+                HStack {
+                    Button("Enter Manually") {
+                        manualLocation = locationOverlay.value
+                        showManualLocation = true
+                    }
+                    Spacer()
+                    Button("Current Location") { location.request() }
+                        .disabled(location.loading)
+                }
+                if location.loading { ProgressView("Finding location…").font(.caption) }
+                if locationOverlay.hasText {
+                    Text(locationOverlay.value).font(.caption).lineLimit(2)
+                }
+                stampStyle($locationOverlay)
             }
         }
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .disabled(exporting || importing)
+    }
+
+    private var trimMinimum: Double { min(sourceDuration, max(0.10, 1 / max(1, request.source.frameRate))) }
+
+    private var trimControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if sourceDuration > trimMinimum, ready {
+                let finish = trim.end ?? sourceDuration
+                HStack {
+                    Text("Trim").font(.headline)
+                    Spacer()
+                    Text(String(format: "%.2f s", max(0, finish - trim.start))).monospacedDigit()
+                }
+                HStack {
+                    Text("Start").font(.caption)
+                    Slider(value: Binding(
+                        get: { trim.start },
+                        set: { trim.start = min(max(0, $0), max(0, finish - trimMinimum)) }
+                    ), in: 0...max(0.001, finish - trimMinimum))
+                    Text(String(format: "%.2f", trim.start)).font(.caption.monospacedDigit())
+                }
+                HStack {
+                    Text("End").font(.caption)
+                    Slider(value: Binding(
+                        get: { min(sourceDuration, trim.end ?? sourceDuration) },
+                        set: { value in
+                            let end = min(sourceDuration, max(trim.start + trimMinimum, value))
+                            trim.end = end >= sourceDuration - 0.001 ? nil : end
+                        }
+                    ), in: min(sourceDuration, trim.start + trimMinimum)...max(sourceDuration, trim.start + trimMinimum + 0.001))
+                    Text(String(format: "%.2f", finish)).font(.caption.monospacedDigit())
+                }
+                Button("Reset cut") { trim = NaiseEditorTrim() }
+                    .font(.caption)
+            } else {
+                Text("Video is too short to trim or is still loading.").font(.caption)
+            }
+        }
+    }
+
+    private func stampStyle(_ stamp: Binding<NaiseEditorText>) -> some View {
+        VStack(spacing: 6) {
+            if stamp.wrappedValue.hasText {
+                HStack(spacing: 8) {
+                    Image(systemName: "textformat.size")
+                    Slider(value: stamp.scale, in: 0.025...0.20)
+                    Menu {
+                        ForEach(NaiseEditorColor.allCases, id: \.self) { color in
+                            Button(color.rawValue.capitalized) { stamp.wrappedValue.color = color }
+                        }
+                    } label: {
+                        Circle().fill(Color(uiColor: stamp.wrappedValue.color.uiColor))
+                            .frame(width: 23, height: 23)
+                            .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
+                    }
+                    .accessibilityLabel("Overlay color")
+                    Button { stamp.wrappedValue.background.toggle() } label: {
+                        Image(systemName: stamp.wrappedValue.background ? "square.fill" : "square")
+                    }.accessibilityLabel("Overlay background")
+                    Button(role: .destructive) { stamp.wrappedValue.value = "" } label: {
+                        Image(systemName: "trash")
+                    }.accessibilityLabel("Remove overlay")
+                }
+                Text("Drag, pinch or rotate the selected overlay on the video.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var filteredSongs: [NaiseSavedSong] {
+        let query = librarySearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return library.songs
+            .filter { libraryFilter != "Favorites" || $0.favorite }
+            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query) }
+            .sorted { libraryFilter == "Added" ? $0.added > $1.added : $0.lastUsed > $1.lastUsed }
+    }
+
+    private var songLibrarySheet: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button {
+                        showingAudioPicker = true
+                    } label: {
+                        Label("Files", systemImage: "folder")
+                            .frame(maxWidth: .infinity)
+                            .padding(12)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.plain)
+                    videoAudioPicker
+                }
+                .disabled(importing || exporting)
+                .padding(.horizontal, 14)
+                Picker("Filter", selection: $libraryFilter) {
+                    Text("Recent").tag("Recent")
+                    Text("Added").tag("Added")
+                    Text("Favorites").tag("Favorites")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+                if importing {
+                    ProgressView(importingVideoAudio ? "Extracting audio…" : "Loading song…")
+                }
+                if filteredSongs.isEmpty {
+                    ContentUnavailableView(library.songs.isEmpty ? "No songs yet" : "No matching songs",
+                        systemImage: "music.note.list",
+                        description: Text(library.songs.isEmpty ? "Import your audio files or audio from Photos once. Your saved songs will appear here." : "Try a different search or filter."))
+                } else {
+                    List {
+                        ForEach(filteredSongs) { song in
+                            songRow(song)
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+                Text("Your local library · Commercial catalog not connected")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .padding(.bottom, 10)
+            }
+            .navigationTitle("Song Library")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $librarySearch, prompt: "Search songs or artists")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { showSongLibrary = false }.disabled(importing)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.large])
+        .interactiveDismissDisabled(importing)
+        .fileImporter(isPresented: $showingAudioPicker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
+            Task { await importSong(result) }
+        }
+        .confirmationDialog("Delete this saved song?", isPresented: Binding(
+            get: { deleteSong != nil }, set: { if !$0 { deleteSong = nil } }
+        ), titleVisibility: .visible, presenting: deleteSong) { song in
+            Button("Delete song", role: .destructive) {
+                do { try library.remove(song) } catch { errorMessage = error.localizedDescription }
+                deleteSong = nil
+            }
+            Button("Cancel", role: .cancel) { deleteSong = nil }
+        } message: { _ in Text("This removes the saved file from NAISE+ only.") }
+        .alert("Song Library", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    private func songRow(_ song: NaiseSavedSong) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await chooseSavedSong(song) }
+            } label: {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(theme.metalGradient)
+                        .frame(width: 44, height: 44)
+                        .overlay { Image(systemName: "music.note").foregroundStyle(.black) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(song.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text(song.artist.isEmpty ? clock(song.duration) : "\(song.artist) · \(clock(song.duration))")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if mix.songURL == library.url(for: song) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.white)
+                    } else {
+                        Image(systemName: "plus.circle")
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(importing)
+            Button {
+                do { try library.toggleFavorite(song) } catch { errorMessage = error.localizedDescription }
+            } label: {
+                Image(systemName: song.favorite ? "heart.fill" : "heart")
+                    .frame(width: 30, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(song.favorite ? "Remove favorite" : "Favorite")
+            Menu {
+                Button("Delete saved song", role: .destructive) { deleteSong = song }
+                    .disabled(mix.songURL == library.url(for: song) || importing)
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 25, height: 44)
+            }
+            .accessibilityLabel("Song options")
+        }
+    }
+
+    @MainActor private func chooseSavedSong(_ song: NaiseSavedSong) async {
+        guard !exporting, !importing else { return }
+        importing = true
+        defer { importing = false }
+        do {
+            let url = library.url(for: song)
+            guard FileManager.default.fileExists(atPath: url.path) else { throw naiseEditorError("Saved song is missing.") }
+            let samples = await Task.detached(priority: .utility) { NaiseLocalVideoExporter.waveform(url) }.value
+            try Task.checkCancellation()
+            try library.markUsed(song)
+            songName = song.title
+            songDuration = song.duration
+            waveform = samples
+            mix.songStart = 0
+            mix.songURL = url
+            showSongLibrary = false
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private var videoAudioPicker: some View {
@@ -776,20 +1097,22 @@ struct NaiseLocalEditorView: View {
         do {
             // Debounce slider drags, keeping the current video playhead and playback state.
             try await Task.sleep(for: .milliseconds(160))
-            let snapshot = mix
-            let built = try await NaiseLocalVideoExporter.compose(sourceURL: request.source.url, mix: snapshot)
+            let snapshot = PreviewSettings(mix: mix, trim: trim)
+            let built = try await NaiseLocalVideoExporter.compose(sourceURL: request.source.url, mix: snapshot.mix,
+                                                                 trim: snapshot.trim, frameRate: request.source.frameRate)
             try Task.checkCancellation()
-            guard snapshot == mix else { return }
+            guard snapshot == PreviewSettings(mix: mix, trim: trim) else { return }
             let time = player.currentTime().seconds
             let resume = player.timeControlStatus == .playing
             let item = AVPlayerItem(asset: built.composition)
             item.audioMix = built.audioMix
+            sourceDuration = built.sourceDuration.seconds
             duration = built.duration.seconds
             player.replaceCurrentItem(with: item)
             if time.isFinite, time > 0 {
                 await player.seek(to: CMTime(seconds: min(time, duration), preferredTimescale: 600))
             }
-            guard !Task.isCancelled, snapshot == mix else { return }
+            guard !Task.isCancelled, snapshot == PreviewSettings(mix: mix, trim: trim) else { return }
             ready = true
             if resume && !exporting { player.play() }
         } catch is CancellationError {} catch {
@@ -814,6 +1137,9 @@ struct NaiseLocalEditorView: View {
                 try FileManager.default.copyItem(at: picked, to: url)
             }.value
             let asset = AVURLAsset(url: url)
+            guard try await asset.load(.hasProtectedContent) == false else {
+                throw naiseEditorError("This protected audio cannot be imported. Choose an unrestricted local audio file.")
+            }
             guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
                 throw naiseEditorError("The selected file has no audio track.")
             }
@@ -822,13 +1148,22 @@ struct NaiseLocalEditorView: View {
                 throw naiseEditorError("The selected song has an invalid duration.")
             }
             let samples = await Task.detached(priority: .utility) { NaiseLocalVideoExporter.waveform(url) }.value
-            importedSongs.insert(url)
-            songDuration = range.duration.seconds
-            songName = picked.lastPathComponent
+            let metadata = (try? await asset.load(.commonMetadata)) ?? []
+            let titleItem = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle).first
+            let artistItem = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtist).first
+            let title = titleItem?.stringValue
+            let artist = artistItem?.stringValue
+            try Task.checkCancellation()
+            let entry = try library.add(temporaryURL: url,
+                title: title ?? picked.deletingPathExtension().lastPathComponent,
+                artist: artist ?? "", duration: range.duration.seconds)
+            temp = nil
+            songDuration = entry.duration
+            songName = entry.title
             waveform = samples
             mix.songStart = 0
-            mix.songURL = url
-            temp = nil
+            mix.songURL = library.url(for: entry)
+            showSongLibrary = false
         } catch {
             if let temp { try? FileManager.default.removeItem(at: temp) }
             if (error as NSError).code != NSUserCancelledError { errorMessage = error.localizedDescription }
@@ -855,13 +1190,16 @@ struct NaiseLocalEditorView: View {
                 NaiseLocalVideoExporter.waveform(audioURL)
             }.value
             try Task.checkCancellation()
-            importedSongs.insert(audioURL)
-            songDuration = extractedDuration
-            songName = "Audio from video"
+            let entry = try library.add(temporaryURL: audioURL,
+                title: "Audio from video · " + Date().formatted(date: .abbreviated, time: .shortened),
+                artist: "", duration: extractedDuration)
+            temp = nil
+            songDuration = entry.duration
+            songName = entry.title
             waveform = samples
             mix.songStart = 0
-            mix.songURL = audioURL
-            temp = nil
+            mix.songURL = library.url(for: entry)
+            showSongLibrary = false
         } catch {
             if let temp { try? FileManager.default.removeItem(at: temp) }
             if !(error is CancellationError), (error as NSError).code != NSUserCancelledError {
@@ -886,8 +1224,8 @@ struct NaiseLocalEditorView: View {
         defer { exporting = false }
         var temp: URL?
         do {
-            let url = try await NaiseLocalVideoExporter.export(source: request.source, mix: mix, text: overlay,
-                                                               maxBytes: request.maxBytes) { value in
+            let url = try await NaiseLocalVideoExporter.export(source: request.source, mix: mix, overlays: overlays,
+                                                               trim: trim, maxBytes: request.maxBytes) { value in
                 progress = value
             }
             temp = url
@@ -924,6 +1262,7 @@ private enum NaiseLocalVideoExporter {
         let sourceVideo: AVAssetTrack
         let audioMix: AVMutableAudioMix
         let duration: CMTime
+        let sourceDuration: CMTime
         let hasAudio: Bool
     }
 
@@ -950,12 +1289,13 @@ private enum NaiseLocalVideoExporter {
         return peaks.map { CGFloat(min(1, $0 / maxPeak)) }
     }
 
-    @MainActor static func compose(sourceURL: URL, mix: NaiseEditorMix) async throws -> Built {
+    @MainActor static func compose(sourceURL: URL, mix: NaiseEditorMix, trim: NaiseEditorTrim, frameRate: Double) async throws -> Built {
         let source = AVURLAsset(url: sourceURL)
         guard let sourceVideo = try await source.loadTracks(withMediaType: .video).first else {
             throw naiseEditorError("The enhanced video has no video track.")
         }
-        let videoRange = try await sourceVideo.load(.timeRange)
+        let fullRange = try await sourceVideo.load(.timeRange)
+        let videoRange = try trim.range(in: fullRange, frameRate: frameRate)
         let duration = videoRange.duration
         guard duration.seconds.isFinite && duration.seconds > 0 else { throw naiseEditorError("Invalid video duration.") }
         let composition = AVMutableComposition()
@@ -1011,7 +1351,7 @@ private enum NaiseLocalVideoExporter {
         }
         audioMix.inputParameters = inputs
         return Built(composition: composition, videoTrack: video, sourceVideo: sourceVideo,
-                     audioMix: audioMix, duration: duration, hasAudio: !inputs.isEmpty)
+                     audioMix: audioMix, duration: duration, sourceDuration: fullRange.duration, hasAudio: !inputs.isEmpty)
     }
 
     @MainActor static func run(_ session: AVAssetExportSession, url: URL, fileType: AVFileType,
@@ -1034,14 +1374,15 @@ private enum NaiseLocalVideoExporter {
         }
     }
 
-    @MainActor static func export(source: NaiseLocalOutput, mix: NaiseEditorMix, text: NaiseEditorText,
-                                  maxBytes: Int64?, progress: @escaping (Double) -> Void) async throws -> URL {
-        let built = try await compose(sourceURL: source.url, mix: mix)
+    @MainActor static func export(source: NaiseLocalOutput, mix: NaiseEditorMix, overlays: [NaiseEditorText],
+                                  trim: NaiseEditorTrim, maxBytes: Int64?, progress: @escaping (Double) -> Void) async throws -> URL {
+        let built = try await compose(sourceURL: source.url, mix: mix, trim: trim, frameRate: source.frameRate)
         let directory = FileManager.default.temporaryDirectory
         let output = directory.appendingPathComponent("naise-edited-\(UUID().uuidString).mp4")
         var completed = false
         defer { if !completed { try? FileManager.default.removeItem(at: output) } }
-        if !text.hasText {
+        let hasOverlays = overlays.contains(where: { $0.hasText })
+        if !hasOverlays && !trim.changed {
             // Render only the audio mix, then mux it with the ORIGINAL compressed video.
             // Passthrough ignores audioMix, so the audio must be mixed in a separate pass.
             let audioURL = directory.appendingPathComponent("naise-mixed-\(UUID().uuidString).m4a")
@@ -1103,20 +1444,22 @@ private enum NaiseLocalVideoExporter {
             composition.colorPrimaries = same(evidence.map(\.primaries))
             composition.colorTransferFunction = same(evidence.map(\.transfer))
             composition.colorYCbCrMatrix = same(evidence.map(\.matrix))
-            let parent = CALayer()
-            parent.frame = CGRect(origin: .zero, size: display)
-            let video = CALayer()
-            video.frame = parent.bounds
-            parent.addSublayer(video)
-            let overlay = CALayer()
-            overlay.frame = parent.bounds
-            guard let renderedText = text.image(size: display)?.cgImage else {
-                throw naiseEditorError("Could not render the text overlay.")
+            if hasOverlays {
+                let parent = CALayer()
+                parent.frame = CGRect(origin: .zero, size: display)
+                let video = CALayer()
+                video.frame = parent.bounds
+                parent.addSublayer(video)
+                let overlay = CALayer()
+                overlay.frame = parent.bounds
+                guard let renderedText = NaiseEditorText.render(overlays, size: display)?.cgImage else {
+                    throw naiseEditorError("Could not render the overlays.")
+                }
+                overlay.contents = renderedText
+                overlay.contentsGravity = .resize
+                parent.addSublayer(overlay)
+                composition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: video, in: parent)
             }
-            overlay.contents = renderedText
-            overlay.contentsGravity = .resize
-            parent.addSublayer(overlay)
-            composition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: video, in: parent)
             let codec = descriptions.first.map { CMFormatDescriptionGetMediaSubType($0) }
             let preset = codec == kCMVideoCodecType_H264 ? AVAssetExportPresetHighestQuality : AVAssetExportPresetHEVCHighestQuality
             guard let exporter = AVAssetExportSession(asset: built.composition, presetName: preset),

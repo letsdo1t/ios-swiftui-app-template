@@ -1008,6 +1008,8 @@ struct ContentView: View {
     @State private var stage = "Ready"
     @State private var failure: String?
     @State private var settings = false
+    @State private var showCacheWelcome = false
+    @State private var lastBackgroundedAt: Date?
     @State private var showPremium = false
     @State private var confirmingClearCache = false
     @State private var clearingCache = false
@@ -1089,16 +1091,26 @@ struct ContentView: View {
             if available { offerPendingPlatformShare() }
         }
         .onChange(of: pageLandscape, initial: true) { _, landscape in
-            guard !showFullscreen else { return }
+            guard !showFullscreen, editorRequest == nil else { return }
             NaiseOrientation.lock(landscape: landscape)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background && processing {
-                NaiseProcessingGrace.shared.begin()
+            if phase == .background {
+                lastBackgroundedAt = Date()
+                if processing { NaiseProcessingGrace.shared.begin() }
             } else if phase == .active {
                 NaiseProcessingGrace.shared.end()
+                if let left = lastBackgroundedAt,
+                   Date().timeIntervalSince(left) >= 30 * 60,
+                   page == 0, !processing, !importingVideo, !clearingCache,
+                   !settings, !showPremium, !showVideoPicker, !isSavingToPhotos,
+                   !showFullscreen, !showResultPlayer, !directShareInProgress,
+                   editorRequest == nil, shareItem == nil, failure == nil {
+                    NotificationCenter.default.post(name: .naiseReplayWelcome, object: nil)
+                }
+                lastBackgroundedAt = nil
             }
-            guard phase == .active, !showFullscreen else { return }
+            guard phase == .active, !showFullscreen, editorRequest == nil else { return }
             NaiseOrientation.lock(landscape: pageLandscape)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1162,7 +1174,12 @@ struct ContentView: View {
                 Task { await importVideo(result) }
             }
         }
-        .sheet(isPresented: $settings) { serverSettings }
+        .sheet(isPresented: $settings) {
+            serverSettings
+                .fullScreenCover(isPresented: $showCacheWelcome) {
+                    NaiseLaunchWelcome { showCacheWelcome = false }
+                }
+        }
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
         .fullScreenCover(item: $editorRequest, onDismiss: {
             NaiseOrientation.lock(landscape: pageLandscape)
@@ -2026,12 +2043,10 @@ struct ContentView: View {
     }
 
     private func openFullscreen(_ file: NaiseLocalOutput) {
-        guard validateResultAction(file) else { return }
-        if (player?.currentItem?.asset as? AVURLAsset)?.url != file.url {
-            player?.pause()
-            player = AVPlayer(url: file.url)
-        }
-        showFullscreen = true
+        guard validateResultAction(file), !isSavingToPhotos, editorRequest == nil else { return }
+        player?.pause()
+        editorRequest = NaiseEditorRequest(source: file, tool: .preview,
+                                          maxBytes: NaiseSocialPolicy.maxBytes[resultPlatform])
     }
 
     private func resultPreview(_ file: NaiseLocalOutput?) -> some View {
@@ -2149,7 +2164,7 @@ struct ContentView: View {
     private func resultEditorTools(_ file: NaiseLocalOutput?) -> some View {
         surface(radius: 17) {
             HStack(spacing: 0) {
-                ForEach(NaiseEditorTool.allCases) { tool in
+                ForEach(NaiseEditorTool.editingTools) { tool in
                     if tool != .text { Divider().frame(height: 30) }
                     Button {
                         guard let file, validateResultAction(file), !isSavingToPhotos else { return }
@@ -2158,8 +2173,9 @@ struct ContentView: View {
                         editorRequest = NaiseEditorRequest(source: file, tool: tool, maxBytes: limit)
                     } label: {
                         VStack(spacing: 4) {
-                            Image(systemName: tool.symbol).font(.system(size: 21, weight: .medium))
-                            Text(tool.rawValue).font(.system(size: 11, weight: .medium))
+                            Image(systemName: tool.symbol).font(.system(size: 19, weight: .medium))
+                            Text(tool.rawValue).font(.system(size: 10, weight: .medium))
+                                .lineLimit(1).minimumScaleFactor(0.72)
                         }
                         .frame(maxWidth: .infinity).frame(height: 54)
                         .contentShape(Rectangle())
@@ -2487,7 +2503,7 @@ struct ContentView: View {
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, app settings and active server jobs are not deleted.")
+                        Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, saved songs, app settings and active server jobs are not deleted.")
                     }
                     Text("Works offline on this iPhone. When the server is reachable, completed server jobs are also cleared.")
                         .font(.caption)
@@ -2532,7 +2548,12 @@ struct ContentView: View {
         guard canClearTemporaryCache else { return }
         clearingCache = true
         cacheStatus = "Clearing device cache…"
-        defer { clearingCache = false }
+        defer {
+            clearingCache = false
+            // A completed Clear Cache replays the short welcome, without
+            // deleting intentionally saved songs, settings or onboarding state.
+            if settings { showCacheWelcome = true }
+        }
 
         // Release the current preview and reset only the in-memory media session
         // before deleting its files. User-confirmed unsaved results are discarded.

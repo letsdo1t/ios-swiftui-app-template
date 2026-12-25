@@ -405,3 +405,49 @@ private struct NaiseWelcomeSocialArt: View {
         .onAppear { revealed = true }
     }
 }
+
+
+/// Short, non-network launch animation for already-onboarded users. The
+/// full first-install walkthrough remains one-time. Returning from another
+/// app does not create a new launch view or interrupt processing.
+struct NaiseLaunchWelcome: View {
+    let onFinish: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var theme: NaiseTheme { NaiseTheme(isDark: scheme == .dark) }
+
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 18) {
+                NaiseWelcomeOrbit(theme: theme)
+                    .frame(width: min(310, geo.size.width * 0.78),
+                           height: min(310, geo.size.height * 0.48))
+                Text("NAISE+")
+                    .font(.system(size: 48, weight: .bold))
+                    .tracking(-2)
+                    .foregroundStyle(theme.ink)
+                Text("Every frame. Elevated.")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .ignoresSafeArea()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Welcome to NAISE+")
+        .task {
+            do {
+                try await Task.sleep(nanoseconds: reduceMotion ? 650_000_000 : 2_350_000_000)
+                try Task.checkCancellation()
+                if reduceMotion { onFinish() }
+                else { withAnimation(.easeOut(duration: 0.22)) { onFinish() } }
+            } catch { }
+        }
+    }
+}
