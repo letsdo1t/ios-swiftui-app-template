@@ -99,6 +99,25 @@ enum NaiseSocialPolicy {
     }
 }
 
+// App-opening fallback only; these URLs never attach or post video.
+// HTTPS candidates are opened with universalLinksOnly so Safari is never
+// substituted for the chosen native app. Scheme candidates are best effort
+// because external app versions may change their registered routes.
+enum NaiseSocialAppRoute {
+    static func urls(for platform: String) -> [URL] {
+        let candidates: [String]
+        switch platform {
+        case "Instagram": candidates = ["https://www.instagram.com/", "instagram://app"]
+        case "Threads": candidates = ["https://www.threads.com/intent/post", "barcelona://create"]
+        case "TikTok": candidates = ["https://www.tiktok.com/", "snssdk1233://", "snssdk1180://"]
+        case "Facebook": candidates = ["https://www.facebook.com/", "fb://"]
+        case "WhatsApp": candidates = ["whatsapp://"]
+        default: candidates = []
+        }
+        return candidates.compactMap { URL(string: $0) }
+    }
+}
+
 // Instagram's documented native Story handoff. The public Meta App ID is
 // not an access token or a client secret. Never transcode a selected result
 // merely to fit this handoff; use the existing system share menu instead.
@@ -1931,8 +1950,9 @@ struct ContentView: View {
         }
     }
 
-    // Return true only if a documented native handoff opened. False lets the
-    // fullscreen editor present its own iOS share sheet for the exact file.
+    // On explicit Share/Open: try a supported native attachment, otherwise
+    // save the exact validated output and launch the selected native app.
+    // The iOS share sheet is only opened by the explicit long-press option.
     @MainActor
     private func sharePreviewOutput(_ file: NaiseLocalOutput, preferDirect: Bool) async throws -> Bool {
         guard !processing, !clearingCache, !isSavingToPhotos, !directShareInProgress,
@@ -1940,10 +1960,42 @@ struct ContentView: View {
             throw previewError("Sharing is not available right now. Try again.")
         }
         try validatePreviewFile(file)
+        guard preferDirect else { return false }
         let selectedPlatform = resultPlatform
-        guard preferDirect, let destination = NaiseInstagramStory.destination(for: selectedPlatform),
-              UIApplication.shared.canOpenURL(destination) else { return false }
+        if let destination = NaiseInstagramStory.destination(for: selectedPlatform),
+           UIApplication.shared.canOpenURL(destination) {
+            if try await shareInstagramStory(file, destination: destination, requestID: requestID,
+                                             selectedPlatform: selectedPlatform) { return true }
+        }
+        let routes = NaiseSocialAppRoute.urls(for: selectedPlatform)
+        guard !routes.isEmpty else { return false }
+        // The user chose the app button; without attachment support, saving
+        // to their Photos library is needed for manual import in that app.
+        try await saveToPhotos(file)
+        try Task.checkCancellation()
+        guard editorRequest?.id == requestID, scenePhase == .active, resultPlatform == selectedPlatform,
+              !processing, !clearingCache else {
+            throw previewError("Video saved to Photos. Open \(selectedPlatform) to select it.")
+        }
+        try validatePreviewFile(file)
+        directShareInProgress = true
+        defer { directShareInProgress = false }
+        for url in routes {
+            try Task.checkCancellation()
+            guard editorRequest?.id == requestID, scenePhase == .active,
+                  resultPlatform == selectedPlatform else {
+                throw previewError("Video saved to Photos. Open \(selectedPlatform) to select it.")
+            }
+            let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
+                url.scheme == "https" ? [.universalLinksOnly: true] : [:]
+            if await UIApplication.shared.open(url, options: options) { return true }
+        }
+        throw previewError("Video saved to Photos, but \(selectedPlatform) could not be opened. Open the app manually or hold the Share button for the iOS share menu.")
+    }
 
+    @MainActor
+    private func shareInstagramStory(_ file: NaiseLocalOutput, destination: URL, requestID: UUID,
+                                     selectedPlatform: String) async throws -> Bool {
         directShareInProgress = true
         defer { directShareInProgress = false }
         let data = await NaiseInstagramStory.videoData(for: file)

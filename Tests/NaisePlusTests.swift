@@ -1,9 +1,48 @@
 import XCTest
 import CoreVideo
 import CoreGraphics
+import UIKit
 @testable import NaisePlus
 
 final class NaisePlusTests: XCTestCase {
+    @MainActor
+    func testTextBackgroundFollowsContentAndWraps() async {
+        let canvas = CGSize(width: 390, height: 844)
+        let pointSize: CGFloat = 26
+        let font = UIFont.systemFont(ofSize: pointSize, weight: .semibold)
+        func layout(_ value: String) -> NaiseOverlayTextLayout {
+            NaiseOverlayTextLayout.measure(NSAttributedString(string: value, attributes: [.font: font]),
+                                           canvas: canvas, pointSize: pointSize)
+        }
+        let short = layout("Hai")
+        let longer = layout("Selamat datang")
+        let multi = layout(String(repeating: "NAISE+ video ", count: 12))
+        XCTAssertLessThan(short.backgroundRect.width, canvas.width * 0.35)
+        XCTAssertGreaterThan(longer.backgroundRect.width, short.backgroundRect.width)
+        XCTAssertGreaterThan(multi.backgroundRect.height, short.backgroundRect.height)
+        XCTAssertLessThanOrEqual(multi.backgroundRect.width, canvas.width * 0.88 + 0.001)
+        XCTAssertEqual(short.backgroundRect.midX, 0, accuracy: 0.001)
+        XCTAssertEqual(short.backgroundRect.midY, 0, accuracy: 0.001)
+    }
+
+    func testAppOpenFallbackRoutesOnlyToSelectedPlatform() {
+        let expected: [String: Set<String>] = [
+            "Instagram": ["https", "instagram"],
+            "Threads": ["https", "barcelona"],
+            "TikTok": ["https", "snssdk1233", "snssdk1180"],
+            "Facebook": ["https", "fb"],
+            "WhatsApp": ["whatsapp"]
+        ]
+        for platform in NaiseSocialPolicy.platforms {
+            let routes = NaiseSocialAppRoute.urls(for: platform)
+            XCTAssertFalse(routes.isEmpty)
+            XCTAssertEqual(Set(routes.compactMap(\.scheme)), expected[platform] ?? [])
+            XCTAssertTrue(routes.allSatisfy { $0.user == nil && $0.password == nil })
+        }
+        XCTAssertTrue(NaiseSocialAppRoute.urls(for: "YouTube").isEmpty)
+        XCTAssertTrue(NaiseSocialAppRoute.urls(for: "").isEmpty)
+    }
+
     func testInstagramStoryDestinationOnlyForInstagram() throws {
         let url = try XCTUnwrap(NaiseInstagramStory.destination(for: "Instagram"))
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))

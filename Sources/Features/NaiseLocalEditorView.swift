@@ -55,6 +55,27 @@ private enum NaiseEditorColor: String, CaseIterable {
     }
 }
 
+// Measure the actual text, not the available canvas width. The same geometry
+// is used for the live image, draggable hit region and exported composition.
+struct NaiseOverlayTextLayout {
+    let textRect: CGRect
+    let backgroundRect: CGRect
+
+    static func measure(_ string: NSAttributedString, canvas: CGSize, pointSize: CGFloat) -> Self {
+        let padding = max(1, pointSize * 0.16)
+        let limit = max(1, canvas.width * 0.88 - 2 * padding)
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let measured = string.boundingRect(with: CGSize(width: limit, height: canvas.height),
+                                          options: options, context: nil)
+        let width = min(limit, max(1, ceil(measured.width) + 2))
+        let wrapped = string.boundingRect(with: CGSize(width: width, height: canvas.height),
+                                         options: options, context: nil)
+        let height = max(1, min(canvas.height * 0.90, ceil(wrapped.height) + 2))
+        let rect = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+        return Self(textRect: rect, backgroundRect: rect.insetBy(dx: -padding, dy: -padding))
+    }
+}
+
 private struct NaiseEditorText: Equatable {
     var value = ""
     var font: NaiseEditorFont = .modern
@@ -68,12 +89,11 @@ private struct NaiseEditorText: Equatable {
 
     var hasText: Bool { !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    // One rasterizer serves both the live overlay and the final composition.
-    // Normalized coordinates are relative to the actual displayed video, not the phone.
-    @MainActor func draw(size: CGSize, context: CGContext) {
-        guard hasText, size.width >= 1, size.height >= 1 else { return }
-        let unit = min(size.width, size.height)
-        let pointSize = max(8, unit * CGFloat(scale))
+    var backgroundColor: UIColor {
+        color == .black ? UIColor.white.withAlphaComponent(0.88) : UIColor.black.withAlphaComponent(0.72)
+    }
+
+    @MainActor func attributedText(pointSize: CGFloat) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment == 0 ? .left : alignment == 2 ? .right : .center
         style.lineBreakMode = .byWordWrapping
@@ -85,22 +105,30 @@ private struct NaiseEditorText: Equatable {
             .font: font.font(pointSize), .foregroundColor: color.uiColor,
             .paragraphStyle: style, .shadow: shadow
         ]
-        let string = NSAttributedString(string: value, attributes: attributes)
-        let width = size.width * 0.88
-        let measured = string.boundingRect(with: CGSize(width: width, height: size.height),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let height = min(size.height * 0.9, ceil(measured.height + 2))
-        let rect = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+        return NSAttributedString(string: value, attributes: attributes)
+    }
+
+    @MainActor func layout(size: CGSize, pointSize: CGFloat? = nil) -> NaiseOverlayTextLayout {
+        let points = pointSize ?? max(8, min(size.width, size.height) * CGFloat(scale))
+        return NaiseOverlayTextLayout.measure(attributedText(pointSize: points), canvas: size, pointSize: points)
+    }
+
+    // One rasterizer serves both the live overlay and the final composition.
+    // Normalized coordinates are relative to the actual displayed video, not the phone.
+    @MainActor func draw(size: CGSize, context: CGContext) {
+        guard hasText, size.width >= 1, size.height >= 1 else { return }
+        let pointSize = max(8, min(size.width, size.height) * CGFloat(scale))
+        let string = attributedText(pointSize: pointSize)
+        let bounds = NaiseOverlayTextLayout.measure(string, canvas: size, pointSize: pointSize)
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
         context.rotate(by: CGFloat(radians))
         if background {
-            UIColor.black.withAlphaComponent(0.55).setFill()
-            UIBezierPath(roundedRect: rect.insetBy(dx: -pointSize * 0.12, dy: -pointSize * 0.12),
-                         cornerRadius: pointSize * 0.16).fill()
+            backgroundColor.setFill()
+            UIBezierPath(roundedRect: bounds.backgroundRect, cornerRadius: pointSize * 0.22).fill()
         }
-        string.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        string.draw(with: bounds.textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }
 
     static func stamp(y: Double) -> Self {
@@ -318,10 +346,13 @@ struct NaiseLocalEditorView: View {
     private var busy: Bool { exporting || importing || activeAction != nil || shareItem != nil }
     private var readyForAction: Bool { ready && !busy && !location.loading }
     private var saved: Bool { !changed && outputs.saved.contains(source.url) }
-    private var shareTitle: String { NaiseSocialPolicy.shareTitle(for: platform) }
+    private var shareTitle: String {
+        platform == "Instagram" ? NaiseSocialPolicy.shareTitle(for: platform) :
+        NaiseSocialAppRoute.urls(for: platform).isEmpty ? "Share video" : "Open \(platform)"
+    }
     private var theme: NaiseTheme { NaiseTheme(isDark: true) }
-    private var activeOverlay: Binding<NaiseEditorText>? {
-        switch tool {
+    private func overlayBinding(for item: NaiseEditorTool) -> Binding<NaiseEditorText>? {
+        switch item {
         case .text: return $overlay
         case .time: return $timeOverlay
         case .date: return $dateOverlay
@@ -487,33 +518,39 @@ struct NaiseLocalEditorView: View {
     }
 
     private func editorDock(wide: Bool, availableHeight: CGFloat) -> some View {
-        VStack(spacing: 8) {
-            if tool != .preview {
-                ScrollView {
-                    controls
+        VStack(spacing: 6) {
+            if tool == .preview {
+                playbackBar.frame(maxWidth: 1100)
+                if wide {
+                    HStack(spacing: 8) {
+                        toolbar
+                        outputActions.frame(maxWidth: 300)
+                    }
+                    .frame(maxWidth: 1100)
+                } else {
+                    toolbar.frame(maxWidth: 650)
+                    outputActions.frame(maxWidth: 650)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.visible)
-                .frame(maxHeight: min(wide ? 120 : 205, max(44, availableHeight - (wide ? 190 : 225))))
-                .frame(maxWidth: wide ? 440 : 560)
-            }
-            playbackBar
-                .frame(maxWidth: 1100)
-            if wide {
-                HStack(spacing: 8) {
-                    toolbar
-                    outputActions.frame(maxWidth: 300)
-                }
-                .frame(maxWidth: 1100)
             } else {
-                toolbar.frame(maxWidth: 650)
-                outputActions.frame(maxWidth: 650)
+                // While editing, hide unrelated tools and output buttons.
+                // Fit short panels to their contents; only long panels scroll.
+                let limit = min(wide ? 110 : 225, max(52, availableHeight - (wide ? 108 : 120)))
+                ViewThatFits(in: .vertical) {
+                    controls.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { controls }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: limit)
+                }
+                .frame(maxHeight: limit)
+                .frame(maxWidth: wide ? 460 : 560)
+                playbackBar.frame(maxWidth: wide ? 460 : 560)
             }
             if exporting { exportStatus }
         }
     }
 
     private var typingStyleBar: some View {
+        VStack(spacing: 3) {
         HStack(spacing: 5) {
             ForEach(NaiseEditorFont.allCases, id: \.self) { font in
                 Button(font.rawValue) { overlay.font = font }
@@ -542,35 +579,58 @@ struct NaiseLocalEditorView: View {
             }
             .accessibilityLabel("Text background")
         }
+        HStack(spacing: 8) {
+            Image(systemName: "textformat.size").font(.caption)
+            Slider(value: $overlay.scale, in: 0.025...0.20)
+                .accessibilityLabel("Text size")
+            Button { overlay.alignment = (overlay.alignment + 1) % 3 } label: {
+                Image(systemName: ["text.alignleft", "text.aligncenter", "text.alignright"][overlay.alignment])
+                    .frame(width: 40, height: 32)
+            }
+            .accessibilityLabel("Text alignment")
+        }
+        .padding(.horizontal, 5)
+        }
         .padding(5)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 15))
+        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private func finishTool() {
+        editingText = false
+        dragOrigin = nil; startScale = nil; startRotation = nil
+        tool = .preview
     }
 
     private var header: some View {
         ZStack {
-            versionMenu
+            if tool == .preview {
+                versionMenu
+            } else {
+                Text(tool.rawValue)
+                    .font(.system(size: 17, weight: .semibold))
+                    .shadow(color: .black.opacity(0.7), radius: 4)
+            }
             HStack {
                 Button {
-                    editingText = false
-                    pendingVersion = nil
-                    if changed { confirmDiscard = true } else { dismiss() }
+                    if tool != .preview {
+                        finishTool()
+                    } else {
+                        pendingVersion = nil
+                        if changed { confirmDiscard = true } else { dismiss() }
+                    }
                 } label: {
-                    Image(systemName: "xmark")
+                    Image(systemName: tool == .preview ? "xmark" : "chevron.left")
                         .font(.system(size: 16, weight: .medium))
                         .frame(width: 44, height: 44)
                         .background(.black.opacity(0.55), in: Circle())
                         .overlay { Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1) }
                 }
-                .accessibilityLabel("Close preview")
+                .accessibilityLabel(tool == .preview ? "Close preview" : "Back to preview")
                 .disabled(busy)
                 Spacer()
                 Button("Done") {
-                    if typingOnVideo {
-                        editingText = false
-                        return
-                    }
-                    if changed { Task { await perform(.apply) } }
-                    else if tool != .preview { tool = .preview }
+                    if tool != .preview { finishTool() }
+                    else if changed { Task { await perform(.apply) } }
                     else { dismiss() }
                 }
                 .font(.system(size: 15, weight: .semibold))
@@ -648,11 +708,10 @@ struct NaiseLocalEditorView: View {
                     .overlay { Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1) }
             }
             .disabled(!readyForAction)
+            .accessibilityHint("Opens the selected app. If a direct attachment is unavailable, saves the video to Photos first.")
             .contextMenu {
-                if platform == "Instagram" {
-                    Button("Share via iOS Menu") { Task { await perform(.share, preferDirect: false) } }
-                        .disabled(!readyForAction)
-                }
+                Button("Share via iOS Menu") { Task { await perform(.share, preferDirect: false) } }
+                    .disabled(!readyForAction)
             }
         }
         .buttonStyle(NaisePressStyle())
@@ -745,7 +804,7 @@ struct NaiseLocalEditorView: View {
             // Clip only the on-screen input to the visible upper portion while
             // typing. Do not move the normalized text used for video export.
             let visibleTextBottom = typingOnVideo && !keyboardFrame.isNull
-                ? max(0, min(height, keyboardFrame.minY - videoTop - 54))
+                ? max(0, min(height, keyboardFrame.minY - videoTop - 92))
                 : height
             ZStack {
                 Color.black
@@ -754,37 +813,27 @@ struct NaiseLocalEditorView: View {
                     if let image = NaiseEditorText.render(typingOnVideo ? Array(overlays.dropFirst()) : overlays, size: size) {
                         Image(uiImage: image).resizable().allowsHitTesting(false)
                     }
-                    if let active = activeOverlay, active.wrappedValue.hasText, !typingOnVideo {
-                        Color.clear.contentShape(Rectangle())
-                            .gesture(DragGesture().onChanged { change in
-                                if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(active.wrappedValue.x), y: CGFloat(active.wrappedValue.y)) }
-                                guard let origin = dragOrigin else { return }
-                                active.wrappedValue.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / width)))
-                                active.wrappedValue.y = min(0.95, max(0.05, Double(origin.y + change.translation.height / height)))
-                            }.onEnded { _ in dragOrigin = nil })
-                            .simultaneousGesture(MagnificationGesture().onChanged { value in
-                                if startScale == nil { startScale = active.wrappedValue.scale }
-                                active.wrappedValue.scale = min(0.20, max(0.025, (startScale ?? active.wrappedValue.scale) * Double(value)))
-                            }.onEnded { _ in startScale = nil })
-                            .simultaneousGesture(RotationGesture().onChanged { angle in
-                                if startRotation == nil { startRotation = active.wrappedValue.radians }
-                                active.wrappedValue.radians = (startRotation ?? active.wrappedValue.radians) + angle.radians
-                            }.onEnded { _ in startRotation = nil })
-                            .onTapGesture { beginTyping() }
-                            .accessibilityLabel("Drag, pinch or rotate selected overlay")
-                            .accessibilityAction { beginTyping() }
-                    } else if tool == .text && !editingText {
+                    if !typingOnVideo {
+                        ForEach([NaiseEditorTool.text, .time, .date, .location]) { item in
+                            if let binding = overlayBinding(for: item), binding.wrappedValue.hasText {
+                                overlayHandle(item, binding: binding, size: size)
+                            }
+                        }
+                    }
+                    if tool == .text && !overlay.hasText && !typingOnVideo {
                         Button { beginTyping() } label: {
                             Label("Add text", systemImage: "textformat")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 15).padding(.vertical, 9)
-                                .background(.black.opacity(0.55), in: Capsule())
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(.black.opacity(0.60), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
                     if tool == .text {
                         canvasTextField(size: size, visibleBottom: visibleTextBottom)
+                            .onAppear {
+                                if !overlay.hasText && !busy { beginTyping() }
+                            }
                     }
                 }.frame(width: width, height: height).clipped()
                 if !ready { ProgressView().tint(.white) }
@@ -795,6 +844,35 @@ struct NaiseLocalEditorView: View {
                 }
             }
         }
+    }
+
+    private func overlayHandle(_ item: NaiseEditorTool, binding: Binding<NaiseEditorText>, size: CGSize) -> some View {
+        let value = binding.wrappedValue
+        let bounds = value.layout(size: size).backgroundRect
+        return Color.clear
+            .frame(width: max(44, bounds.width), height: max(44, bounds.height))
+            .contentShape(Rectangle())
+            .rotationEffect(.radians(value.radians))
+            .gesture(DragGesture(coordinateSpace: .global).onChanged { change in
+                if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(binding.wrappedValue.x), y: CGFloat(binding.wrappedValue.y)) }
+                guard let origin = dragOrigin else { return }
+                binding.wrappedValue.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / size.width)))
+                binding.wrappedValue.y = min(0.95, max(0.05, Double(origin.y + change.translation.height / size.height)))
+            }.onEnded { _ in dragOrigin = nil })
+            .simultaneousGesture(MagnificationGesture().onChanged { factor in
+                if startScale == nil { startScale = binding.wrappedValue.scale }
+                binding.wrappedValue.scale = min(0.20, max(0.025, (startScale ?? binding.wrappedValue.scale) * Double(factor)))
+            }.onEnded { _ in startScale = nil })
+            .simultaneousGesture(RotationGesture().onChanged { angle in
+                if startRotation == nil { startRotation = binding.wrappedValue.radians }
+                binding.wrappedValue.radians = (startRotation ?? binding.wrappedValue.radians) + angle.radians
+            }.onEnded { _ in startRotation = nil })
+            .onTapGesture { openTool(item) }
+            .accessibilityLabel(value.value)
+            .accessibilityHint("Tap to edit; drag, pinch or rotate")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openTool(item) }
+            .position(x: size.width * CGFloat(value.x), y: size.height * CGFloat(value.y))
     }
 
     private var playbackBar: some View {
@@ -841,6 +919,8 @@ struct NaiseLocalEditorView: View {
         let liveY = typingOnVideo && room < size.height
             ? max(margin, min(naturalY, room - margin))
             : naturalY
+        let snug = overlay.layout(size: size, pointSize: pointSize).textRect
+        let fieldWidth = min(size.width * 0.88, max(overlay.hasText ? 28 : 104, snug.width + 8))
         return TextField("Type here", text: $overlay.value, prompt: Text("Type here").foregroundColor(.white.opacity(0.85)), axis: .vertical)
             .focused($editingText)
             .font(canvasFont(size: pointSize))
@@ -849,8 +929,9 @@ struct NaiseLocalEditorView: View {
             .tint(.white)
             .lineLimit(1...6)
             .padding(4)
-            .frame(width: max(1, size.width * 0.88))
-            .background(overlay.background ? Color.black.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+            .frame(width: max(1, fieldWidth))
+            .background(overlay.background && overlay.hasText ? Color(uiColor: overlay.backgroundColor) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: max(3, pointSize * 0.22)))
             .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             .rotationEffect(.radians(overlay.radians))
             .position(x: size.width * CGFloat(overlay.x), y: liveY)
@@ -860,21 +941,24 @@ struct NaiseLocalEditorView: View {
             .accessibilityLabel("Type text on video")
     }
 
+    private func openTool(_ item: NaiseEditorTool) {
+        guard !busy else { return }
+        editingText = false
+        dragOrigin = nil; startScale = nil; startRotation = nil
+        tool = item
+        if item == .text {
+            beginTyping()
+        } else if item == .music && mix.songURL == nil {
+            player.pause()
+            showSongLibrary = true
+        }
+    }
+
     private var toolbar: some View {
         HStack(spacing: 0) {
             ForEach(NaiseEditorTool.editingTools) { item in
                 Button {
-                    editingText = false
-                    dragOrigin = nil; startScale = nil; startRotation = nil
-                    if tool == item {
-                        tool = .preview
-                    } else {
-                        tool = item
-                        if item == .music && mix.songURL == nil {
-                            player.pause()
-                            showSongLibrary = true
-                        }
-                    }
+                    openTool(item)
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: item.symbol).font(.system(size: 21, weight: .medium))
@@ -1006,7 +1090,8 @@ struct NaiseLocalEditorView: View {
             }
         }
         .padding(10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.20), lineWidth: 1) }
         .disabled(busy)
     }
 
@@ -1137,7 +1222,8 @@ struct NaiseLocalEditorView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(importing)
         .fileImporter(isPresented: $showingAudioPicker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
             Task { await importSong(result) }
