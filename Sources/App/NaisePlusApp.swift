@@ -24,11 +24,18 @@ struct NaisePlusApp: App {
   @UIApplicationDelegateAdaptor(NaiseAppDelegate.self) private var appDelegate
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
+  @AppStorage("naiseOnboardingCompletedV1") private var onboardingCompleted = false
+
   var body: some Scene {
     WindowGroup {
-      ContentView()
-        .preferredColorScheme((NaiseAppearance(rawValue: appearanceRaw) ?? .system).colorScheme)
+      Group {
+        if onboardingCompleted {
+          ContentView()
+        } else {
+          NaiseOnboardingView { onboardingCompleted = true }
+        }
+      }
+      .preferredColorScheme((NaiseAppearance(rawValue: appearanceRaw) ?? .system).colorScheme)
     }
   }
 }
-

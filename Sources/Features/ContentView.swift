@@ -1062,14 +1062,16 @@ struct ContentView: View {
             ScrollView {
                 Group {
                     switch page {
-                    case 1: enhanceScreen(wide: geo.size.width > geo.size.height)
+                    case 1: enhanceScreen(wide: geo.size.width > geo.size.height,
+                                          availableHeight: max(0, geo.size.height - 18),
+                                          availableWidth: max(0, geo.size.width - 32))
                     case 2: resultScreen(wide: geo.size.width > geo.size.height, availableHeight: geo.size.height)
-                    default: homeScreen
+                    default: homeScreen(availableHeight: max(0, geo.size.height - 18))
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 14)
+                .padding(.bottom, page == 2 ? 14 : 10)
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
             .id(page)
@@ -1210,7 +1212,8 @@ struct ContentView: View {
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
     private var seasonalMotionAllowed: Bool {
         !processing && !importingVideo && !isSavingToPhotos && !clearingCache &&
-            !directShareInProgress && page != 2 && !settings
+            !directShareInProgress && !settings && !showFullscreen && !showResultPlayer &&
+            editorRequest == nil
     }
 
     private var appBackground: some View {
@@ -1306,7 +1309,7 @@ struct ContentView: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 26, weight: .medium))
                     .foregroundStyle(onMetal)
-                    .frame(width: 62, height: 62)
+                    .frame(width: 58, height: 58)
                     .background {
                         Circle().fill(metalGradient)
                             .overlay { Circle().strokeBorder(theme.highlight, lineWidth: 1) }
@@ -1320,7 +1323,7 @@ struct ContentView: View {
             navItem("square.stack.3d.up", "Library", 2)
         }
         .padding(.horizontal, 18)
-        .frame(height: 76)
+        .frame(height: 72)
         .background {
             shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
                 .overlay { shape.strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.6), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
@@ -1440,108 +1443,67 @@ struct ContentView: View {
             ForEach(values.indices, id: \.self) { i in
                 VStack(spacing: 5) {
                     Image(systemName: values[i].0)
-                        .font(.system(size: 15, weight: .regular))
-                        .frame(width: 38, height: 38)
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 36, height: 36)
                         .background { naiseRoundFill(theme) }
+                        .accessibilityHidden(true)
                     Text(values[i].1)
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 14, weight: .semibold))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .frame(height: 20)
-                    Text(values[i].2).font(.system(size: 11.5)).foregroundStyle(secondary)
+                        .minimumScaleFactor(0.65)
+                        .frame(minHeight: 20)
+                    Text(values[i].2)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .frame(maxWidth: .infinity)
-                if i < values.count - 1 { Rectangle().fill(secondary.opacity(0.2)).frame(width: 1, height: 58) }
+                .accessibilityElement(children: .combine)
+                if i < values.count - 1 {
+                    Rectangle().fill(secondary.opacity(0.16)).frame(width: 1, height: 55)
+                }
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
     }
 
-    private var homeScreen: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Video Enhancement").font(.system(size: 21, weight: .bold)).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.8)
-                    Text("Make your videos look their best").font(.system(size: 12.5)).foregroundStyle(secondary).lineLimit(1)
+    private var homeHeader: some View {
+        HStack(spacing: 8) {
+            Text("Video Enhancement")
+                .font(.system(size: 21, weight: .semibold))
+                .tracking(-0.45)
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 2)
+            Button { settings = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "crown.fill").font(.system(size: 13, weight: .medium))
+                    Text("PRO").font(.system(size: 12, weight: .semibold))
                 }
-                Spacer(minLength: 4)
-                Button { settings = true } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "crown.fill").font(.system(size: 14))
-                        Text("PRO").font(.system(size: 12, weight: .bold)).tracking(1)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .background { glass(Capsule()) }
-                }.buttonStyle(NaisePressStyle())
-                navCircle("gearshape", size: 18) { settings = true }
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background { glass(Capsule()) }
             }
-            .naiseReveal(revealed, 0)
+            .buttonStyle(NaisePressStyle())
+            navCircle("gearshape", size: 18) { settings = true }
+        }
+        .frame(minHeight: 44)
+        .naiseReveal(revealed, 0)
+    }
 
-            NaiseNotchCard("Import", theme: theme) {
-                VStack(spacing: 10) {
-                    NaiseOrb(theme: theme, size: inputURL == nil ? 112 : 88)
-                        .padding(.vertical, 8)
-                    Text(importingVideo ? "Importing video…" : (inputURL == nil ? "Import a video" : "Video ready"))
-                        .font(.system(size: 24, weight: .bold)).tracking(-0.7)
-                    Text(inputURL == nil
-                         ? "Reduce noise, boost clarity and export for your platform."
-                         : "Open Enhance to choose a platform and export, or replace the video.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 270)
-                    Button {
-                        showVideoPicker = true
-                    } label: {
-                        metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
-                    }
-                    .buttonStyle(NaisePressStyle())
-                    .naiseShine(Capsule(), active: !(processing || isSavingToPhotos))
-                    .disabled(processing || isSavingToPhotos || importingVideo || clearingCache)
-                    .padding(.top, 4)
-                    if inputURL == nil {
-                        Text("MP4 · MOV · UP TO 4K")
-                            .font(.system(size: 11, weight: .medium)).tracking(1.2)
-                            .foregroundStyle(secondary)
-                    }
-                }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 16)
-            }
-            .naiseReveal(revealed, 1)
-
-            NaiseNotchCard("Original Size", theme: theme, topPadding: 42) {
-                VStack(spacing: 0) {
-                    statQuad([
-                        ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
-                        ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width)×\(clip.height)", "Resolution"),
-                        ("film", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate"),
-                        ("doc", inputURL == nil ? "—" : clip.originalSizeLabel, "Size")
-                    ])
-                    if inputURL != nil {
-                        HStack(alignment: .top, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Codec").font(.system(size: 11.5)).foregroundStyle(secondary)
-                                Text(clip.codec).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
-                            }
-                            Spacer(minLength: 8)
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text("Color / HDR").font(.system(size: 11.5)).foregroundStyle(secondary)
-                                Text(clip.color).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
-                            }
-                        }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
-                        .overlay(alignment: .top) { Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5).padding(.horizontal, 18) }
-                    }
-                }
-            }
-            .naiseReveal(revealed, 2)
-
+    private func homeScreen(availableHeight: CGFloat) -> some View {
+        // The metadata card remains readable and the import hero takes the
+        // remaining safe-area height. Smaller phones can still scroll naturally.
+        let heroHeight = NaiseScreenLayout.homeHeroHeight(availableHeight: availableHeight,
+                                                          hasVideo: inputURL != nil,
+                                                          hasDiagnostic: !importDiagnostic.isEmpty)
+        return VStack(spacing: 12) {
+            homeHeader
+            homeImportCard(minimumHeight: heroHeight)
+            homeMetadataCard
             if !importDiagnostic.isEmpty {
                 Text(importDiagnostic)
                     .font(.system(size: 11, weight: .medium))
@@ -1550,6 +1512,78 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func homeImportCard(minimumHeight: CGFloat) -> some View {
+        let orbSize: CGFloat = inputURL == nil ? min(150, max(106, minimumHeight * 0.36)) :
+                                              min(118, max(88, minimumHeight * 0.31))
+        return NaiseNotchCard("", theme: theme, minimumHeight: minimumHeight) {
+            VStack(spacing: 12) {
+                NaiseOrb(theme: theme, size: orbSize)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+                Text(importingVideo ? "Importing video…" : (inputURL == nil ? "Import a video" : "Video ready"))
+                    .font(.system(size: 25, weight: .semibold))
+                    .tracking(-0.6)
+                    .multilineTextAlignment(.center)
+                Text(inputURL == nil
+                     ? "Choose a video to optimize for your platform."
+                     : "Choose a platform in Enhance, or replace your video.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 275)
+                Button {
+                    showVideoPicker = true
+                } label: {
+                    metalLabel(inputURL == nil ? "Import Video" : "Replace", symbol: inputURL == nil ? "plus" : "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(NaisePressStyle())
+                .naiseShine(Capsule(), active: !(processing || isSavingToPhotos))
+                .disabled(processing || isSavingToPhotos || importingVideo || clearingCache)
+                .padding(.top, 10)
+                if inputURL == nil {
+                    Text("MP4 · MOV · UP TO 4K")
+                        .font(.system(size: 11, weight: .medium))
+                        .tracking(0.6)
+                        .foregroundStyle(secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .naiseReveal(revealed, 1)
+    }
+
+    private var homeMetadataCard: some View {
+        NaiseNotchCard("Original Size", theme: theme) {
+            VStack(spacing: 0) {
+                statQuad([
+                    ("timer", inputURL == nil ? "—" : mmss(clip.duration), "Duration"),
+                    ("arrow.up.left.and.arrow.down.right", inputURL == nil ? "—" : "\(clip.width)×\(clip.height)", "Resolution"),
+                    ("film", inputURL == nil ? "—" : clip.fpsLabel, "Frame Rate"),
+                    ("doc", inputURL == nil ? "—" : clip.originalSizeLabel, "Size")
+                ])
+                if inputURL != nil {
+                    Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
+                        .padding(.vertical, 6)
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Codec").font(.system(size: 11.5)).foregroundStyle(secondary)
+                            Text(clip.codec).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        Spacer(minLength: 8)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text("Color / HDR").font(.system(size: 11.5)).foregroundStyle(secondary)
+                            Text(clip.color).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 2)
+                }
+            }
+        }
+        .naiseReveal(revealed, 2)
     }
 
     // MARK: Enhance
@@ -1577,30 +1611,33 @@ struct ContentView: View {
                     Text(option)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(on ? theme.selText : ink)
-                        .padding(.horizontal, 9)
-                        .frame(height: 32)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
                         .background { if on { Capsule().fill(theme.selFill) } }
-                }.buttonStyle(.plain)
+                }
+                .buttonStyle(NaiseMicroPressStyle())
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(3)
+        .padding(2)
         .background(inactiveFill, in: Capsule())
         .layoutPriority(1)
     }
 
     private let platformNames = NaiseSocialPolicy.platforms
 
-    private func platformTile(_ name: String) -> some View {
+    private func platformTile(_ name: String, height: CGFloat) -> some View {
         let on = platform == name
-        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         return NaisePlatformIcon(name: name)
             .frame(width: 26, height: 26)
             .scaleEffect(on && !reduceMotion ? 1.07 : 1)
             .foregroundStyle(on ? theme.onMetal : theme.ink.opacity(0.78))
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
+            .frame(height: height)
             .background {
                 if on {
                     shape.fill(metalGradient).overlay { shape.strokeBorder(theme.highlight, lineWidth: 1) }
@@ -1613,93 +1650,96 @@ struct ContentView: View {
             .animation(reduceMotion ? nil : .spring(response: 0.33, dampingFraction: 0.76), value: on)
     }
 
-    private func qualityRow<Trailing: View>(_ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack {
-            Text(title).font(.system(size: 14, weight: .semibold))
-            Spacer(minLength: 8)
-            trailing()
+    private func qualityRow<Trailing: View>(_ title: String, height: CGFloat, controlWidth: CGFloat,
+                                           @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 4)
+            trailing().frame(width: controlWidth)
         }
-        .frame(height: 44)
+        .frame(minHeight: height)
     }
 
-    private func enhanceScreen(wide: Bool) -> some View {
-        VStack(spacing: 10) {
+    private func enhanceScreen(wide: Bool, availableHeight: CGFloat, availableWidth: CGFloat) -> some View {
+        // The seven rows expand evenly into the safe area on portrait phones.
+        // Do not shrink 44pt controls to fit compact screens; retain scrolling.
+        let extra = NaiseScreenLayout.enhanceRowExtra(availableHeight: availableHeight,
+                                                     wide: wide, processing: processing)
+        let controlWidth = NaiseScreenLayout.qualityControlWidth(availableWidth: availableWidth, wide: wide)
+        return VStack(spacing: 10) {
             header("Enhance").naiseReveal(revealed, 0)
             if wide {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 10) {
-                        platformCard
-                        qualityCard
+                        platformCard(height: 52)
+                        qualityCard(rowHeight: 48, controlWidth: controlWidth)
                     }
                     .frame(maxWidth: .infinity)
                     VStack(spacing: 10) {
-                        enhancementCard
+                        enhancementCard(rowHeight: 44)
                         enhanceExportControls
                     }
                     .frame(maxWidth: .infinity)
                 }
             } else {
-                platformCard
-                qualityCard
-                enhancementCard
+                platformCard(height: 52 + extra)
+                qualityCard(rowHeight: 48 + extra, controlWidth: controlWidth)
+                enhancementCard(rowHeight: 44 + extra)
                 enhanceExportControls
             }
         }
     }
 
-    private var platformCard: some View {
-        NaiseNotchCard("Platform", theme: theme, topPadding: 38) {
-            HStack(spacing: 6) {
+    private func platformCard(height: CGFloat) -> some View {
+        NaiseNotchCard("Platform", theme: theme) {
+            HStack(spacing: 7) {
                 ForEach(platformNames, id: \.self) { name in
                     Button {
                         if platform != name {
                             platform = name
                             UISelectionFeedbackGenerator().selectionChanged()
                         }
-                    } label: { platformTile(name) }
+                    } label: { platformTile(name, height: height) }
                         .buttonStyle(NaiseMicroPressStyle())
                         .accessibilityLabel(name)
                         .accessibilityAddTraits(platform == name ? .isSelected : [])
                 }
             }
             .disabled(processing)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 12)
         }
         .naiseReveal(revealed, 1)
     }
 
-    private var qualityCard: some View {
-        NaiseNotchCard("Quality", theme: theme, topPadding: 38) {
+    private func qualityCard(rowHeight: CGFloat, controlWidth: CGFloat) -> some View {
+        NaiseNotchCard("Quality", theme: theme) {
             VStack(spacing: 0) {
-                qualityRow("Resolution") {
+                qualityRow("Resolution", height: rowHeight, controlWidth: controlWidth) {
                     segmented(["1080p", "1440p", "4K"], selection: resolution) { resolution = $0 }
                 }
                 Rectangle().fill(secondary.opacity(0.14)).frame(height: 0.5)
-                qualityRow("Frame Rate") {
+                qualityRow("Frame Rate", height: rowHeight, controlWidth: controlWidth) {
                     segmented(["30 FPS", "60 FPS"], selection: "\(selectedFPS) FPS") { selectedFPS = $0 == "30 FPS" ? 30 : 60 }
                 }
             }
             .disabled(processing)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 2)
         }
         .naiseReveal(revealed, 2)
     }
 
-    private var enhancementCard: some View {
-        NaiseNotchCard("Enhancement", theme: theme, topPadding: 36) {
+    private func enhancementCard(rowHeight: CGFloat) -> some View {
+        NaiseNotchCard("Enhancement", theme: theme) {
             VStack(spacing: 0) {
-                NaiseEnhancementRow(title: "Denoise", detail: "Reduces visible video noise and grain for cleaner footage.", symbol: "waveform", isOn: $denoiseEnabled, theme: theme, locked: processing)
+                NaiseEnhancementRow(title: "Denoise", detail: "Reduces visible video noise and grain for cleaner footage.", symbol: "waveform", isOn: $denoiseEnabled, theme: theme, locked: processing, rowHeight: rowHeight)
                 enhancementDivider
-                NaiseEnhancementRow(title: "HDR", detail: "Enhances dynamic range and preserves highlights and shadows when supported. OFF exports SDR. Compatibility varies by platform.", symbol: "sun.max", isOn: $hdrEnabled, theme: theme, locked: processing)
+                NaiseEnhancementRow(title: "HDR", detail: "Enhances dynamic range and preserves highlights and shadows when supported. OFF exports SDR. Compatibility varies by platform.", symbol: "sun.max", isOn: $hdrEnabled, theme: theme, locked: processing, rowHeight: rowHeight)
                 enhancementDivider
-                NaiseEnhancementRow(title: "Vivid", detail: "Enhances color vibrancy for richer, more lively footage.", symbol: "drop", isOn: $vividEnabled, theme: theme, locked: processing)
+                NaiseEnhancementRow(title: "Vivid", detail: "Enhances color vibrancy for richer, more lively footage.", symbol: "drop", isOn: $vividEnabled, theme: theme, locked: processing, rowHeight: rowHeight)
                 enhancementDivider
-                NaiseEnhancementRow(title: "Adaptive Sharpen", detail: "Enhances fine details and perceived sharpness.", symbol: "viewfinder", isOn: $sharpenEnabled, theme: theme, locked: processing)
+                NaiseEnhancementRow(title: "Adaptive Sharpen", detail: "Enhances fine details and perceived sharpness.", symbol: "viewfinder", isOn: $sharpenEnabled, theme: theme, locked: processing, rowHeight: rowHeight)
             }
-            .padding(.horizontal, 13)
-            .padding(.bottom, 8)
         }
         .naiseReveal(revealed, 3)
     }
@@ -1711,10 +1751,13 @@ struct ContentView: View {
     private var enhanceExportControls: some View {
         Group {
             if processing {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     exportProgressButton
                     if !activeUploadID.isEmpty {
-                        Text("Keep NAISE+ open until upload finishes.").font(.caption).foregroundStyle(secondary)
+                        Text("Keep NAISE+ open until upload finishes.")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(secondary)
+                            .multilineTextAlignment(.center)
                     }
                 }
             } else if terminalLighting == .success {
@@ -1776,7 +1819,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 6) {
                         Text(stage)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer(minLength: 2)
@@ -1804,23 +1847,23 @@ struct ContentView: View {
                     confirmingCancelExport = true
                 } label: {
                     Label(cancellingExport ? "Stopping…" : "Cancel", systemImage: "xmark.circle")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .foregroundStyle(Color.red)
-                        .frame(width: cancelWidth - 1, height: 58)
+                        .frame(width: cancelWidth - 1, height: 56)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(NaiseMicroPressStyle())
                 .disabled(cancellingExport)
                 .accessibilityLabel(cancellingExport ? "Cancelling processing" : "Cancel processing")
             }
-            .frame(height: 58)
+            .frame(height: 56)
             .background { glass(Capsule(), strong: true) }
             .overlay { Capsule().strokeBorder(glow.opacity(0.55), lineWidth: 1).allowsHitTesting(false) }
             .shadow(color: glow.opacity(dark ? 0.16 : 0.06), radius: 7)
         }
-        .frame(height: 58)
+        .frame(height: 56)
     }
 
     // MARK: Result (only real values: resolution, FPS, file size)
@@ -3355,50 +3398,50 @@ func naiseRoundFill(_ theme: NaiseTheme) -> some View {
         .shadow(color: theme.cardShadow, radius: 6, y: 4)
 }
 
-/// Layered dark card with a notched label hanging from the top edge.
+/// Shared card grid: one readable section heading and consistent insets.
 struct NaiseNotchCard<Content: View>: View {
     let title: String
     let theme: NaiseTheme
-    let topPadding: CGFloat
+    let minimumHeight: CGFloat
     let content: Content
 
-    init(_ title: String, theme: NaiseTheme, topPadding: CGFloat = 46, @ViewBuilder content: () -> Content) {
+    init(_ title: String, theme: NaiseTheme, minimumHeight: CGFloat = 0, @ViewBuilder content: () -> Content) {
         self.title = title
         self.theme = theme
-        self.topPadding = topPadding
+        self.minimumHeight = minimumHeight
         self.content = content()
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
-        let tab = UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20, style: .continuous)
-        content
-            .padding(.top, topPadding)
-            .frame(maxWidth: .infinity)
-            .background {
-                shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
-                    .overlay { shape.strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.5), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
-                    .shadow(color: theme.cardShadow, radius: 14, y: 10)
+        let shape = RoundedRectangle(cornerRadius: 25, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            if !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(minHeight: 16, alignment: .leading)
             }
-            .overlay(alignment: .top) {
-                Text(title.uppercased())
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(theme.ink.opacity(0.85))
-                    .padding(.horizontal, 26)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-                    .background(theme.notchFill, in: tab)
-                    .overlay { tab.stroke(theme.cardStrokeBottom, lineWidth: 1) }
-            }
+            content
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: minimumHeight)
+        .background {
+            shape.fill(LinearGradient(colors: [theme.cardTop, theme.cardBottom], startPoint: .top, endPoint: .bottom))
+                .overlay { shape.strokeBorder(LinearGradient(colors: [theme.cardStrokeTop.opacity(0.5), theme.cardStrokeBottom], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
+                .shadow(color: theme.cardShadow, radius: 12, y: 7)
+        }
     }
 }
 
 struct NaisePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -3505,11 +3548,12 @@ private struct NaiseEnhancementRow: View {
     @Binding var isOn: Bool
     let theme: NaiseTheme
     let locked: Bool
+    let rowHeight: CGFloat
     @State private var showDetail = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
                 .frame(width: 24)
@@ -3519,10 +3563,11 @@ private struct NaiseEnhancementRow: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.68), value: isOn)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.ink)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
             Button {
                 showDetail = true
             } label: {
@@ -3546,7 +3591,6 @@ private struct NaiseEnhancementRow: View {
                 .frame(idealWidth: 260, maxWidth: 290)
                 .presentationCompactAdaptation(.popover)
             }
-            Spacer(minLength: 0)
             Button {
                 isOn.toggle()
                 UISelectionFeedbackGenerator().selectionChanged()
@@ -3560,7 +3604,7 @@ private struct NaiseEnhancementRow: View {
             .accessibilityLabel(title)
             .accessibilityValue(isOn ? "On" : "Off")
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: rowHeight)
     }
 }
 
@@ -4180,7 +4224,9 @@ private struct NaiseSeasonalBackground: View {
                 let seed = Double(index)
                 let baseX = (seed * 0.618033989 + 0.11).truncatingRemainder(dividingBy: 1)
                 let baseY = (seed * 0.381966011 + 0.07).truncatingRemainder(dividingBy: 1)
-                let speed = 0.013 + Double(index % 5) * 0.003
+                let isChristmas = festival == .christmas
+                let baseSpeed = isChristmas ? 0.038 : 0.013
+                let speed = baseSpeed + Double(index % 5) * (isChristmas ? 0.004 : 0.003)
                 let phase = (seconds * speed + baseY).truncatingRemainder(dividingBy: 1)
                 let y = festival.rises ? 1.0 - phase : phase
                 let x = baseX + 0.026 * sin(seconds * 0.40 + seed)
