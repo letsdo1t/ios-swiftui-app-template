@@ -3576,7 +3576,7 @@ struct NaiseFullscreenPlayer: View {
 private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
     case christmas, newYear, lunarNewYear, ramadan, aidilfitri, aidiladha
     case deepavali, thaipusam, wesak, awalMuharram, maulidurRasul
-    case labourDay, agongBirthday, merdeka, malaysiaDay, kaamatan, gawai, midAutumn
+    case labourDay, agongBirthday, merdeka, malaysiaDay
 
     var id: String { rawValue }
 
@@ -3597,9 +3597,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .agongBirthday: return "Agong's Birthday"
         case .merdeka: return "Hari Merdeka"
         case .malaysiaDay: return "Malaysia Day"
-        case .kaamatan: return "Kaamatan"
-        case .gawai: return "Gawai"
-        case .midAutumn: return "Mid-Autumn Festival"
         }
     }
 
@@ -3654,9 +3651,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .agongBirthday: return TitleStyle(top: 0xF0C050, bottom: 0xB02A28)
         case .merdeka: return TitleStyle(top: 0xEE3A44, bottom: 0x24489E)
         case .deepavali: return TitleStyle(top: 0xF08A3A, bottom: 0x7A3A9A)
-        case .kaamatan: return TitleStyle(top: 0xF2B44A, bottom: 0x2A8A4A)
-        case .gawai: return TitleStyle(top: 0xF2B44A, bottom: 0xB0402A)
-        case .midAutumn: return TitleStyle(top: 0xFFD98A, bottom: 0xB4402A)
         }
     }
 
@@ -3678,25 +3672,11 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .labourDay: return (0x3A6A86, 0xA87A14)
         case .agongBirthday: return (0xB8860E, 0xA82028)
         case .christmas: return (0xB42430, 0x14784A)
-        case .kaamatan: return (0xB8860E, 0x2A7A3A)
-        case .gawai: return (0x2A7A3A, 0xB0502A)
-        case .midAutumn: return (0xB87A1E, 0x8A2A4A)
         }
     }
 
-    /// Full title artwork from the asset catalog; the remaining themes draw small ornaments instead.
-    var titleArt: String? {
-        titleMotifs.isEmpty ? "festive-title-\(rawValue)" : nil
-    }
-
-    var titleMotifs: [String] {
-        switch self {
-        case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi"]
-        case .gawai: return ["naise.feather", "naise.padi", "leaf.fill"]
-        case .midAutumn: return ["art.lantern", "naise.mooncake", "hare.fill"]
-        default: return []
-        }
-    }
+    /// One ornament resting on the Home title letters, from the asset catalog.
+    var titleArt: String { "festive-title-\(rawValue)" }
 
     static func color(_ hex: UInt32) -> Color {
         Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
@@ -3720,9 +3700,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .agongBirthday: return ["art.crown", "art.flag", "star.fill", "art.hibiscus", "sparkle", "art.flag", "star.fill"]
         case .merdeka: return ["art.flag", "art.hibiscus", "art.flag", "star.fill", "art.flag", "art.hibiscus", "art.map"]
         case .malaysiaDay: return ["art.hibiscus", "art.flag", "naise.wau", "art.map"]
-        case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi", "naise.padi"]
-        case .gawai: return ["naise.feather", "leaf.fill", "naise.padi", "leaf"]
-        case .midAutumn: return ["naise.mooncake", "art.lantern", "hare.fill", "art.lantern"]
         }
     }
 
@@ -3747,8 +3724,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .merdeka, .malaysiaDay: return [red, silver, blue, gold]
         case .labourDay: return [silver, gold, amber]
         case .agongBirthday: return [gold, silver, gold, red]
-        case .kaamatan, .gawai: return [gold, emerald, amber]
-        case .midAutumn: return [gold, red, silver]
         }
     }
 
@@ -3915,27 +3890,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             let angle = slot * 2 * Double.pi + t * 0.14
             p.x = 0.5 + 0.38 * cos(angle)
             p.y = 0.38 + 0.24 * sin(angle)
-        case .kaamatan: // Leaves tumble down, swinging side to side.
-            let f = Self.loop(b + t * (0.020 + Double(index % 3) * 0.004))
-            let swing = sin(t * 1.0 + seed * 1.9)
-            p.x = a + 0.075 * swing
-            p.y = f
-            p.degrees = 42 * swing
-            p.opacity = Self.edgeFade(f)
-        case .gawai: // Leaves lifted in a widening spiral.
-            let f = Self.loop(slot + t * 0.020)
-            let angle = f * 5 * Double.pi + seed
-            p.x = 0.5 + (0.12 + 0.30 * f) * cos(angle)
-            p.y = 1 - f
-            p.degrees = f * 540
-            p.opacity = Self.edgeFade(f)
-        case .midAutumn: // Sky lanterns released: drift up and grow distant.
-            let f = Self.loop(b + t * (0.013 + Double(index % 3) * 0.003))
-            p.x = a + 0.03 * sin(t * 0.35 + seed)
-            p.y = 1 - f
-            p.scale = size * (1.35 - 0.75 * f)
-            p.degrees = 4 * sin(t * 0.6 + seed)
-            p.opacity = Self.edgeFade(f)
         }
         return p
     }
@@ -4007,8 +3961,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
                 let weekday = gregorian.component(.weekday, from: june)
                 consider(.agongBirthday, y, 6, 1 + (9 - weekday) % 7, before: 0, after: 0)
             }
-            consider(.kaamatan, y, 5, 30, before: 0, after: 1)
-            consider(.gawai, y, 6, 1, before: 0, after: 1)
         }
         if let closest { return closest.theme }
 
@@ -4016,7 +3968,6 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         chinese.timeZone = timeZone
         let lunar = chinese.dateComponents([.month, .day], from: now)
         if lunar.isLeapMonth != true, let month = lunar.month, let day = lunar.day {
-            if month == 8 && (14...16).contains(day) { return .midAutumn }
             if published[year] == nil && month == 1 && (1...4).contains(day) { return .lunarNewYear }
         }
 
@@ -4185,10 +4136,7 @@ private struct NaiseHomeTitle: View {
 
     private func title(_ festival: NaiseFestiveTheme?, scale: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: -10 * scale) {
-            HStack(alignment: .bottom, spacing: 10 * scale) {
-                line("Video", festival, scale)
-                if let festival, !festival.titleMotifs.isEmpty { ornaments(festival, scale) }
-            }
+            line("Video", festival, scale)
             line("Enhancement", festival, scale)
         }
         .fixedSize()
@@ -4258,22 +4206,6 @@ private struct NaiseHomeTitle: View {
             .font(.system(size: 32 * scale, weight: .bold))
             .tracking(-0.9 * scale)
             .lineLimit(1)
-    }
-
-    private func ornaments(_ festival: NaiseFestiveTheme, _ scale: CGFloat) -> some View {
-        let names = festival.titleMotifs
-        let colors = festival.colors(isDark: isDark)
-        let sizes: [CGFloat] = [29 * scale, 25 * scale, 22 * scale]
-        return HStack(alignment: .bottom, spacing: 2) {
-            ForEach(names.indices, id: \.self) { index in
-                NaiseSeasonalGlyph(name: names[index])
-                    .foregroundStyle(NaiseFestiveTheme.naturalTint(names[index], isDark: isDark)
-                                     ?? colors[index % colors.count])
-                    .scaleEffect(sizes[index] / 24)
-                    .frame(width: sizes[index], height: sizes[index])
-            }
-        }
-        .padding(.bottom, 9 * scale)
     }
 }
 
