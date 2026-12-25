@@ -1015,6 +1015,8 @@ struct ContentView: View {
     @State private var clearingCache = false
     @State private var cacheStatus: String?
     @State private var pendingShareJob = ""
+    @State private var pendingPreviewJob = ""
+    @State private var automaticPreviewPresented = false
     @State private var platformSharePrompt = false
     @State private var shareItem: NaiseShareItem?
     @State private var directShareInProgress = false
@@ -1087,6 +1089,9 @@ struct ContentView: View {
         pageScrollContent
         .onAppear { replayReveal() }
         .onChange(of: page) { replayReveal() }
+        .onChange(of: automaticPreviewAvailable, initial: true) { _, available in
+            if available { presentCompletedPreview() }
+        }
         .onChange(of: platformShareAvailable, initial: true) { _, available in
             if available { offerPendingPlatformShare() }
         }
@@ -1183,6 +1188,7 @@ struct ContentView: View {
         .sheet(item: $shareItem) { NaiseShareSheet(url: $0.url) }
         .fullScreenCover(item: $editorRequest, onDismiss: {
             NaiseOrientation.lock(landscape: pageLandscape)
+            automaticPreviewPresented = false
         }) { request in
             NaiseLocalEditorView(request: request) { edited in
                 // The original server download remains available; all Result actions
@@ -1234,7 +1240,7 @@ struct ContentView: View {
 
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
     private var seasonalMotionAllowed: Bool {
-        !processing && !importingVideo && !isSavingToPhotos && !clearingCache &&
+        !importingVideo && !isSavingToPhotos && !clearingCache &&
             !directShareInProgress && !settings && !showPremium && !showFullscreen && !showResultPlayer &&
             editorRequest == nil
     }
@@ -1244,7 +1250,7 @@ struct ContentView: View {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [theme.backgroundSheen, .clear], center: .top, startRadius: 0, endRadius: 360)
             NaiseSeasonalLayer(mode: seasonalBackgroundMode, isDark: dark,
-                               permitsMotion: seasonalMotionAllowed)
+                               permitsMotion: seasonalMotionAllowed, gentle: processing)
         }
     }
 
@@ -1659,7 +1665,7 @@ struct ContentView: View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         return NaisePlatformIcon(name: name)
             .frame(width: 26, height: 26)
-            .scaleEffect(on && !reduceMotion ? 1.07 : 1)
+            .scaleEffect(on && !reduceMotion ? 1.025 : 1)
             .foregroundStyle(on ? theme.onMetal : theme.ink.opacity(0.78))
             .frame(maxWidth: .infinity)
             .frame(height: height)
@@ -1672,7 +1678,7 @@ struct ContentView: View {
                 }
             }
             .shadow(color: on && dark ? Color.white.opacity(0.13) : .clear, radius: 7)
-            .animation(reduceMotion ? nil : .spring(response: 0.33, dampingFraction: 0.76), value: on)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: on)
     }
 
     private func qualityRow<Trailing: View>(_ title: String, height: CGFloat, controlWidth: CGFloat,
@@ -1719,7 +1725,7 @@ struct ContentView: View {
     }
 
     private func platformCard(height: CGFloat) -> some View {
-        NaiseNotchCard("Platform", theme: theme) {
+        NaiseNotchCard("Platform", theme: theme, titleBadge: true) {
             HStack(spacing: 7) {
                 ForEach(platformNames, id: \.self) { name in
                     Button {
@@ -1739,7 +1745,7 @@ struct ContentView: View {
     }
 
     private func qualityCard(rowHeight: CGFloat, controlWidth: CGFloat) -> some View {
-        NaiseNotchCard("Quality", theme: theme) {
+        NaiseNotchCard("Quality", theme: theme, titleBadge: true) {
             VStack(spacing: 0) {
                 qualityRow("Resolution", height: rowHeight, controlWidth: controlWidth) {
                     segmented(["1080p", "1440p", "4K"], selection: resolution) { resolution = $0 }
@@ -1755,7 +1761,7 @@ struct ContentView: View {
     }
 
     private func enhancementCard(rowHeight: CGFloat) -> some View {
-        NaiseNotchCard("Enhancement", theme: theme) {
+        NaiseNotchCard("Enhancement", theme: theme, titleBadge: true) {
             VStack(spacing: 0) {
                 NaiseEnhancementRow(title: "Denoise", detail: "Reduces visible video noise and grain for cleaner footage.", symbol: "waveform", isOn: $denoiseEnabled, theme: theme, locked: processing, rowHeight: rowHeight)
                 enhancementDivider
@@ -2289,19 +2295,48 @@ struct ContentView: View {
         NaiseSocialPolicy.shareTitle(for: resultPlatform)
     }
 
-    private var platformShareAvailable: Bool {
-        !pendingShareJob.isEmpty && pendingShareJob == outputs.jobID &&
+    // Share and automatic preview are mutually exclusive. Wait for the app to
+    // be active and other presentations to have closed before opening either.
+    private var resultPresentationAvailable: Bool {
         outputs.selected != nil && NaiseSocialPolicy.platforms.contains(resultPlatform) &&
         page == 2 && scenePhase == .active && !processing && !settings && !clearingCache &&
         !isSavingToPhotos && !showVideoPicker && !showFullscreen && !showResultPlayer &&
+        !showPremium && !showCacheWelcome && !confirmingClearCache &&
         editorRequest == nil && shareItem == nil && !directShareInProgress && failure == nil && !showInfo &&
-        !platformSharePrompt
+        !platformSharePrompt && !automaticPreviewPresented
+    }
+
+    private var automaticPreviewAvailable: Bool {
+        !pendingPreviewJob.isEmpty && pendingPreviewJob == outputs.jobID &&
+        stage == "Ready" && progress == 100 && resultPresentationAvailable
+    }
+
+    @MainActor
+    private func presentCompletedPreview() {
+        guard automaticPreviewAvailable, let file = outputs.selected else { return }
+        // Consume once per completed export, including background completion.
+        // The existing editor supplies aspect-fit playback and all six tools.
+        automaticPreviewPresented = true
+        pendingPreviewJob = ""
+        guard validateResultAction(file) else {
+            automaticPreviewPresented = false
+            pendingShareJob = ""
+            return
+        }
+        player?.pause()
+        editorRequest = NaiseEditorRequest(source: file, tool: .preview,
+                                          maxBytes: NaiseSocialPolicy.maxBytes[resultPlatform])
+    }
+
+    private var platformShareAvailable: Bool {
+        pendingPreviewJob.isEmpty && !pendingShareJob.isEmpty &&
+        pendingShareJob == outputs.jobID && resultPresentationAvailable
     }
 
     @MainActor
     private func offerPendingPlatformShare() {
         guard platformShareAvailable else { return }
-        // A successful export offers sharing once. Cancelling keeps the Result and editor.
+        // Offer sharing only after the automatic fullscreen preview has dismissed.
         pendingShareJob = ""
         platformSharePrompt = true
     }
@@ -2562,6 +2597,7 @@ struct ContentView: View {
         player = nil
         outputs = NaiseResultFiles()
         pendingShareJob = ""
+        pendingPreviewJob = ""
         platformSharePrompt = false
         inputURL = nil
         clip = NaiseClipInfo()
@@ -2773,6 +2809,7 @@ struct ContentView: View {
             player = nil
             outputs = NaiseResultFiles()
             pendingShareJob = ""
+            pendingPreviewJob = ""
             platformSharePrompt = false
             inputURL = url
             for old in obsolete where old != url { NaiseTemporaryFiles.remove(old) }
@@ -2860,6 +2897,7 @@ struct ContentView: View {
         player = nil
         outputs = NaiseResultFiles()
         pendingShareJob = ""
+        pendingPreviewJob = ""
         platformSharePrompt = false
         for old in obsolete { NaiseTemporaryFiles.remove(old) }
         // The platform policy is always active; one final output only.
@@ -2892,6 +2930,9 @@ struct ContentView: View {
                 activeTask = nil
                 processing = false
                 cancellingExport = false
+                // Retain any valid partial result even if the terminal job fails.
+                // Such a result must never trigger automatic preview or sharing.
+                if outputs.selected != nil && page != 2 { page = 2 }
                 NaiseProcessingGrace.shared.end()
             }
 
@@ -2938,7 +2979,10 @@ struct ContentView: View {
                 )
                 try Task.checkCancellation()
                 if stage == "Ready", progress == 100, outputs.jobID == job, outputs.selected != nil {
+                    // Only a fully downloaded, validated and completed job enters preview.
+                    pendingPreviewJob = job
                     pendingShareJob = job
+                    page = 2
                 }
 
             } catch is CancellationError {
@@ -3169,9 +3213,7 @@ struct ContentView: View {
             }
             try Task.checkCancellation()
             guard activeJobID == job, outputs.jobID == job else { throw CancellationError() }
-            let firstOutput = outputs.selected == nil
             outputs.accept(file)
-            if firstOutput { page = 2 }
         } catch {
             if let downloaded { try? FileManager.default.removeItem(at: downloaded) }
             try Task.checkCancellation()
@@ -3432,29 +3474,50 @@ struct NaiseNotchCard<Content: View>: View {
     let title: String
     let theme: NaiseTheme
     let minimumHeight: CGFloat
+    let titleBadge: Bool
     let content: Content
 
-    init(_ title: String, theme: NaiseTheme, minimumHeight: CGFloat = 0, @ViewBuilder content: () -> Content) {
+    init(_ title: String, theme: NaiseTheme, minimumHeight: CGFloat = 0, titleBadge: Bool = false, @ViewBuilder content: () -> Content) {
         self.title = title
         self.theme = theme
         self.minimumHeight = minimumHeight
+        self.titleBadge = titleBadge
         self.content = content()
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 25, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: titleBadge ? 5 : 10) {
             if !title.isEmpty {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(minHeight: 16, alignment: .leading)
+                if titleBadge {
+                    Text(title.uppercased())
+                        .font(.system(size: 12, weight: .semibold))
+                        .tracking(1.6)
+                        .foregroundStyle(theme.ink)
+                        .padding(.horizontal, 20)
+                        .frame(height: 25)
+                        .background {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(theme.isDark ? Color.black.opacity(0.72) : Color.white.opacity(0.82))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(theme.cardStrokeTop.opacity(0.7), lineWidth: 1)
+                                }
+                        }
+                        .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                } else {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                        .frame(minHeight: 16, alignment: .leading)
+                }
             }
             content
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, titleBadge ? 10 : 12)
         .frame(maxWidth: .infinity)
         .frame(minHeight: minimumHeight)
         .background {
@@ -3469,8 +3532,8 @@ struct NaisePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
     }
 }
 
@@ -3484,9 +3547,8 @@ struct NaiseReveal: ViewModifier {
         let shown = on || reduce
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 22)
-            .scaleEffect(shown ? 1 : 0.98)
-            .animation(reduce ? nil : .spring(response: 0.7, dampingFraction: 0.85).delay(Double(order) * 0.1), value: on)
+            .offset(y: shown ? 0 : 6)
+            .animation(reduce ? nil : .easeOut(duration: 0.24).delay(Double(order) * 0.035), value: on)
     }
 }
 
@@ -3565,8 +3627,8 @@ private struct NaiseMicroPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.72), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
     }
 }
 
@@ -3587,9 +3649,9 @@ private struct NaiseEnhancementRow: View {
                 .font(.system(size: 17, weight: .medium))
                 .frame(width: 24)
                 .foregroundStyle(isOn ? theme.ink : theme.secondary)
-                .scaleEffect(isOn && !reduceMotion ? 1.10 : 1)
+                .scaleEffect(isOn && !reduceMotion ? 1.025 : 1)
                 .shadow(color: isOn && theme.isDark ? .white.opacity(0.22) : .clear, radius: 4)
-                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.68), value: isOn)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: 15, weight: .medium))
@@ -3657,7 +3719,7 @@ struct NaiseMiniToggle: View {
         }
         .frame(width: 44, height: 26)
         .shadow(color: isOn && theme.isDark ? .white.opacity(0.16) : .clear, radius: 5)
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.70), value: isOn)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
     }
 }
 
@@ -3692,23 +3754,23 @@ private struct NaiseProcessEdgeLighting: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion || light == .failed || light == .cancelled || light == .success)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            let cycle = time.truncatingRemainder(dividingBy: 3.6) / 3.6
+            let cycle = time.truncatingRemainder(dividingBy: 12.0) / 12.0
             let angle = Angle.degrees(reduceMotion ? 0 : cycle * 360)
             let terminal = light == .failed || light == .cancelled || light == .success
-            let pulse = reduceMotion ? 1 : 0.78 + 0.22 * sin(time * 2 * .pi / 2.4)
+            let pulse = terminal || reduceMotion ? 1.0 : 0.92 + 0.08 * sin(time * 2 * .pi / 6.0)
             let colors = terminal || reduceMotion
                 ? [light.accent.opacity(0.50), light.accent, light.accent.opacity(0.85), light.accent.opacity(0.50)]
                 : light.trail
             let gradient = AngularGradient(colors: colors, center: .center, angle: angle)
             let shape = RoundedRectangle(cornerRadius: 37, style: .continuous)
             ZStack {
-                shape.strokeBorder(gradient, lineWidth: 5)
-                    .blur(radius: 6)
-                    .opacity(terminal ? pulse * 0.65 : 0.62)
-                shape.strokeBorder(gradient, lineWidth: 2)
-                    .opacity(terminal ? pulse : 0.95)
+                shape.strokeBorder(gradient, lineWidth: 3)
+                    .blur(radius: 3)
+                    .opacity(terminal ? 0.48 : 0.28 * pulse)
+                shape.strokeBorder(gradient, lineWidth: 1.5)
+                    .opacity(terminal ? 1.0 : 0.82 * pulse)
             }
             .padding(2)
         }
@@ -4187,6 +4249,7 @@ private struct NaiseSeasonalLayer: View {
     let mode: String
     let isDark: Bool
     let permitsMotion: Bool
+    let gentle: Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var now = Date()
@@ -4204,7 +4267,7 @@ private struct NaiseSeasonalLayer: View {
             Color.clear
             if let festival {
                 NaiseSeasonalBackground(festival: festival, isDark: isDark,
-                    animate: phase == .active && !reduceMotion && permitsMotion)
+                    animate: phase == .active && !reduceMotion && permitsMotion, gentle: gentle)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -4222,6 +4285,7 @@ private struct NaiseSeasonalBackground: View {
     let festival: NaiseFestiveTheme
     let isDark: Bool
     let animate: Bool
+    let gentle: Bool
 
     var body: some View {
         let colors = festival.colors(isDark: isDark)
@@ -4234,7 +4298,7 @@ private struct NaiseSeasonalBackground: View {
             GeometryReader { geometry in
                 if animate {
                     // One timeline at a modest frame rate; no per-particle timers.
-                    TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / (gentle ? 8.0 : 12.0))) { context in
                         particles(in: geometry.size, seconds: context.date.timeIntervalSinceReferenceDate)
                     }
                 } else {
@@ -4251,24 +4315,24 @@ private struct NaiseSeasonalBackground: View {
         let glyphs = festival.glyphs
         let colors = festival.colors(isDark: isDark)
         return ZStack {
-            ForEach(0..<24, id: \.self) { index in
+            ForEach(0..<(gentle ? 6 : 12), id: \.self) { index in
                 let seed = Double(index)
                 let baseX = (seed * 0.618033989 + 0.11).truncatingRemainder(dividingBy: 1)
                 let baseY = (seed * 0.381966011 + 0.07).truncatingRemainder(dividingBy: 1)
                 let isChristmas = festival == .christmas
-                let baseSpeed = isChristmas ? 0.038 : 0.013
-                let speed = baseSpeed + Double(index % 5) * (isChristmas ? 0.004 : 0.003)
+                let baseSpeed = isChristmas ? 0.018 : 0.007
+                let speed = (baseSpeed + Double(index % 5) * (isChristmas ? 0.002 : 0.0015)) * 0.70
                 let phase = (seconds * speed + baseY).truncatingRemainder(dividingBy: 1)
                 let y = festival.rises ? 1.0 - phase : phase
-                let x = baseX + 0.026 * sin(seconds * 0.40 + seed)
-                let pulse = 0.80 + 0.20 * sin(seconds * 0.85 + seed)
+                let x = baseX + 0.012 * sin(seconds * 0.19 + seed)
+                let pulse = 0.90 + 0.10 * sin(seconds * 0.28 + seed)
                 let fade = max(0.12, min(1.0, min(phase, 1.0 - phase) * 12))
                 let scale = 0.36 + Double(index % 7) * 0.105
                 NaiseSeasonalGlyph(name: glyphs[index % glyphs.count])
                     .foregroundStyle(colors[index % colors.count])
                     .scaleEffect(CGFloat(scale))
-                    .rotationEffect(.degrees(9 * sin(seconds * 0.36 + seed)))
-                    .opacity((isDark ? 0.46 : 0.62) * pulse * fade)
+                    .rotationEffect(.degrees(4 * sin(seconds * 0.17 + seed)))
+                    .opacity((isDark ? 0.46 : 0.62) * pulse * fade * (gentle ? 0.8 : 1.0))
                     .position(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
             }
         }
