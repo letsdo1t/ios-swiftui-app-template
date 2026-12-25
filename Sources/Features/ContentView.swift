@@ -3535,12 +3535,131 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var rises: Bool {
-        switch self {
-        case .lunarNewYear, .ramadan, .deepavali, .midAutumn, .thaipusam, .wesak: return true
-        default: return false
-        }
+    /// Position (0...1 of the screen) and look of one motif at a moment in time.
+    struct Pose {
+        var x = 0.5
+        var y = 0.5
+        var scale = 1.0
+        var degrees = 0.0
+        var opacity = 1.0
     }
+
+    /// Every celebration has its own movement. Pure math: no timers, no stored state.
+    func pose(index: Int, count: Int, seconds t: Double) -> Pose {
+        let seed = Double(index)
+        let slot = (seed + 0.5) / Double(max(1, count))
+        let a = Self.loop(seed * 0.618033989 + 0.11)
+        let b = Self.loop(seed * 0.381966011 + 0.07)
+        let size = 0.55 + Double(index % 4) * 0.13
+        var p = Pose(x: a, y: b, scale: size)
+
+        switch self {
+        case .christmas: // Snow: falls, sways and turns.
+            let f = Self.loop(b + t * (0.022 + Double(index % 3) * 0.005))
+            p.x = a + 0.035 * sin(t * 0.6 + seed * 1.7)
+            p.y = f
+            p.degrees = t * (index % 2 == 0 ? 14 : -11)
+            p.opacity = Self.edgeFade(f)
+        case .newYear: // Fireworks: sparks burst outward, slow down and fade.
+            let group = Double(index % 2)
+            let clock = t / 4.5 + group * 0.5 + 0.3
+            let f = Self.loop(clock)
+            let round = clock.rounded(.down)
+            let angle = (seed / Double(max(1, count))) * 2 * Double.pi + round
+            let reach = 0.26 * (1 - pow(1 - f, 3))
+            p.x = 0.22 + 0.56 * Self.loop(round * 0.618 + group * 0.45) + reach * cos(angle)
+            p.y = 0.18 + 0.30 * Self.loop(round * 0.382 + group * 0.3) + reach * 0.6 * sin(angle) + 0.05 * f * f
+            p.scale = size * (0.5 + 0.7 * f)
+            p.opacity = min(1, f * 8) * (1 - f)
+        case .lunarNewYear: // Hanging lanterns swing from the top.
+            let swing = sin(t * 1.1 + seed * 0.8)
+            p.x = slot + 0.012 * swing
+            p.y = 0.08 + 0.10 * Double(index % 3)
+            p.scale = size * 1.15
+            p.degrees = 11 * swing
+        case .ramadan: // Night sky: moon and stars stay still and twinkle.
+            let glow = 0.5 + 0.5 * sin(t * 0.9 + seed * 2.1)
+            p.y = 0.05 + b * 0.55
+            p.scale = size * (0.88 + 0.16 * glow)
+            p.opacity = 0.35 + 0.65 * glow
+        case .aidilfitri: // Ketupat bob on a thread and turn gently.
+            p.x = slot
+            p.y = 0.12 + 0.13 * Double(index % 3) + 0.028 * sin(t * 1.0 + seed * 1.3)
+            p.scale = size * 1.15
+            p.degrees = 20 * sin(t * 0.55 + seed)
+        case .aidiladha: // Slow, calm diagonal glide.
+            let f = Self.loop(b + t * 0.013)
+            p.x = -0.06 + 1.12 * f
+            p.y = 0.10 + 0.75 * a - 0.10 * f
+            p.opacity = Self.edgeFade(f)
+        case .deepavali: // Diyas in a row, each flame flickering.
+            let flicker = 0.6 * sin(t * 5.1 + seed * 2.3) + 0.4 * sin(t * 8.3 + seed * 4.1)
+            p.x = slot
+            p.y = 0.86 - 0.035 * Double(index % 2)
+            p.scale = size * (1.15 + 0.045 * flicker)
+            p.opacity = 0.84 + 0.16 * flicker
+        case .thaipusam: // Embers rise quickly on a wavy path and shrink.
+            let f = Self.loop(b + t * (0.035 + Double(index % 3) * 0.008))
+            p.x = a + 0.05 * sin(f * 9 + seed)
+            p.y = 1 - f
+            p.scale = size * (1.15 - 0.6 * f)
+            p.opacity = Self.edgeFade(f) * (1 - 0.5 * f)
+        case .wesak: // Lotuses float across water near the bottom.
+            let f = Self.loop(slot + t * 0.010)
+            let bob = sin(t * 0.8 + seed * 1.4)
+            p.x = -0.06 + 1.12 * f
+            p.y = 0.80 + 0.045 * Double(index % 3) + 0.010 * bob
+            p.scale = size * 1.2
+            p.degrees = 5 * bob
+            p.opacity = Self.edgeFade(f)
+        case .awalMuharram: // Moon and stars rise and set along an arc.
+            let f = Self.loop(slot + t * 0.012)
+            p.x = -0.05 + 1.10 * f
+            p.y = 0.50 - 0.38 * sin(f * Double.pi)
+            p.opacity = Self.edgeFade(f)
+        case .maulidurRasul: // Soft light that slowly expands and dims.
+            let breath = 0.5 - 0.5 * cos(t * 0.5 + seed * 0.9)
+            p.x = 0.5 + (a - 0.5) * (0.75 + 0.25 * breath)
+            p.y = 0.40 + (b - 0.5) * (0.65 + 0.25 * breath)
+            p.scale = size * (0.75 + 0.45 * breath)
+            p.opacity = 0.30 + 0.70 * breath
+        case .merdeka: // Flags stream past in a wave.
+            let f = Self.loop(slot + t * 0.028)
+            p.x = -0.06 + 1.12 * f
+            p.y = 0.20 + 0.22 * Double(index % 3) + 0.045 * sin(f * 4 * Double.pi - t * 0.8)
+            p.degrees = 12 * cos(f * 4 * Double.pi - t * 0.8)
+            p.opacity = Self.edgeFade(f)
+        case .malaysiaDay: // United ring turning together.
+            let angle = slot * 2 * Double.pi + t * 0.14
+            p.x = 0.5 + 0.38 * cos(angle)
+            p.y = 0.38 + 0.24 * sin(angle)
+        case .kaamatan: // Leaves tumble down, swinging side to side.
+            let f = Self.loop(b + t * (0.020 + Double(index % 3) * 0.004))
+            let swing = sin(t * 1.0 + seed * 1.9)
+            p.x = a + 0.075 * swing
+            p.y = f
+            p.degrees = 42 * swing
+            p.opacity = Self.edgeFade(f)
+        case .gawai: // Leaves lifted in a widening spiral.
+            let f = Self.loop(slot + t * 0.020)
+            let angle = f * 5 * Double.pi + seed
+            p.x = 0.5 + (0.12 + 0.30 * f) * cos(angle)
+            p.y = 1 - f
+            p.degrees = f * 540
+            p.opacity = Self.edgeFade(f)
+        case .midAutumn: // Sky lanterns released: drift up and grow distant.
+            let f = Self.loop(b + t * (0.013 + Double(index % 3) * 0.003))
+            p.x = a + 0.03 * sin(t * 0.35 + seed)
+            p.y = 1 - f
+            p.scale = size * (1.35 - 0.75 * f)
+            p.degrees = 4 * sin(t * 0.6 + seed)
+            p.opacity = Self.edgeFade(f)
+        }
+        return p
+    }
+
+    private static func loop(_ value: Double) -> Double { value - value.rounded(.down) }
+    private static func edgeFade(_ f: Double) -> Double { min(1, min(f, 1 - f) * 10) }
 
     // Malaysia's published 2026–2027 holiday dates are used in preference to
     // lunar estimates. Dates subject to official moon sighting can be changed
@@ -3737,7 +3856,7 @@ private struct NaiseSeasonalBackground: View {
             GeometryReader { geometry in
                 if animate {
                     // Display-rate timeline so motion stays fluid; fewer glyphs keep it light.
-                    TimelineView(.animation) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
                         particles(in: geometry.size, seconds: context.date.timeIntervalSinceReferenceDate)
                     }
                 } else {
@@ -3753,27 +3872,18 @@ private struct NaiseSeasonalBackground: View {
     private func particles(in size: CGSize, seconds: Double) -> some View {
         let glyphs = festival.glyphs
         let colors = festival.colors(isDark: isDark)
+        let count = gentle ? 4 : 7
+        let strength = (isDark ? 0.46 : 0.62) * (gentle ? 0.8 : 1.0)
         return ZStack {
-            ForEach(0..<(gentle ? 4 : 7), id: \.self) { index in
-                let seed = Double(index)
-                let baseX = (seed * 0.618033989 + 0.11).truncatingRemainder(dividingBy: 1)
-                let baseY = (seed * 0.381966011 + 0.07).truncatingRemainder(dividingBy: 1)
-                let isChristmas = festival == .christmas
-                let baseSpeed = isChristmas ? 0.018 : 0.007
-                let speed = (baseSpeed + Double(index % 5) * (isChristmas ? 0.002 : 0.0015)) * 0.70
-                let phase = (seconds * speed + baseY).truncatingRemainder(dividingBy: 1)
-                let y = festival.rises ? 1.0 - phase : phase
-                let x = baseX + 0.012 * sin(seconds * 0.19 + seed)
-                let pulse = 0.90 + 0.10 * sin(seconds * 0.28 + seed)
-                let fade = max(0.12, min(1.0, min(phase, 1.0 - phase) * 12))
-                let scale = 0.36 + Double(index % 7) * 0.105
+            ForEach(0..<count, id: \.self) { index in
+                let pose = festival.pose(index: index, count: count, seconds: seconds)
                 NaiseSeasonalGlyph(name: glyphs[index % glyphs.count])
                     .foregroundStyle(colors[index % colors.count])
-                    .scaleEffect(CGFloat(scale))
-                    .opacity((isDark ? 0.46 : 0.62) * pulse * fade * (gentle ? 0.8 : 1.0))
-                    .position(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
+                    .scaleEffect(CGFloat(pose.scale))
+                    .rotationEffect(.degrees(pose.degrees))
+                    .opacity(strength * pose.opacity)
+                    .position(x: size.width * CGFloat(pose.x), y: size.height * CGFloat(pose.y))
             }
         }
     }
 }
-
