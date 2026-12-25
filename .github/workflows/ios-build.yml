@@ -10,7 +10,7 @@ name: iOS Build (Unsigned IPA)
 
 on:
   push:
-    branches: [main, integrate-import-fix-20261212, editor-only-build]
+    branches: [fast-build-22587f2]
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -26,7 +26,11 @@ permissions:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
 
     steps:
@@ -124,7 +128,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs.ipa }}
+          name: ${{ matrix.os }}-${{ steps.package.outputs.ipa }}
           path: dist/*.ipa
           if-no-files-found: error
           retention-days: 14
