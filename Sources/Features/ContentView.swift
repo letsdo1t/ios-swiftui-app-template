@@ -1962,6 +1962,8 @@ struct ContentView: View {
         try validatePreviewFile(file)
         guard preferDirect else { return false }
         let selectedPlatform = resultPlatform
+        // WhatsApp exposes no public attach route; the caller opens the iOS share sheet with this exact file.
+        if selectedPlatform == "WhatsApp" { return false }
         if let destination = NaiseInstagramStory.destination(for: selectedPlatform),
            UIApplication.shared.canOpenURL(destination) {
             if try await shareInstagramStory(file, destination: destination, requestID: requestID,
@@ -3734,8 +3736,8 @@ private struct NaiseSeasonalBackground: View {
                            center: .bottomLeading, startRadius: 0, endRadius: 250)
             GeometryReader { geometry in
                 if animate {
-                    // One timeline at a modest frame rate; no per-particle timers.
-                    TimelineView(.animation(minimumInterval: 1.0 / (gentle ? 8.0 : 12.0))) { context in
+                    // Display-rate timeline so motion stays fluid; fewer glyphs keep it light.
+                    TimelineView(.animation) { context in
                         particles(in: geometry.size, seconds: context.date.timeIntervalSinceReferenceDate)
                     }
                 } else {
@@ -3752,7 +3754,7 @@ private struct NaiseSeasonalBackground: View {
         let glyphs = festival.glyphs
         let colors = festival.colors(isDark: isDark)
         return ZStack {
-            ForEach(0..<(gentle ? 6 : 12), id: \.self) { index in
+            ForEach(0..<(gentle ? 4 : 7), id: \.self) { index in
                 let seed = Double(index)
                 let baseX = (seed * 0.618033989 + 0.11).truncatingRemainder(dividingBy: 1)
                 let baseY = (seed * 0.381966011 + 0.07).truncatingRemainder(dividingBy: 1)
@@ -3768,7 +3770,6 @@ private struct NaiseSeasonalBackground: View {
                 NaiseSeasonalGlyph(name: glyphs[index % glyphs.count])
                     .foregroundStyle(colors[index % colors.count])
                     .scaleEffect(CGFloat(scale))
-                    .rotationEffect(.degrees(4 * sin(seconds * 0.17 + seed)))
                     .opacity((isDark ? 0.46 : 0.62) * pulse * fade * (gentle ? 0.8 : 1.0))
                     .position(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
             }

@@ -347,7 +347,7 @@ struct NaiseLocalEditorView: View {
     private var readyForAction: Bool { ready && !busy && !location.loading }
     private var saved: Bool { !changed && outputs.saved.contains(source.url) }
     private var shareTitle: String {
-        platform == "Instagram" ? NaiseSocialPolicy.shareTitle(for: platform) :
+        ["Instagram", "WhatsApp"].contains(platform) ? NaiseSocialPolicy.shareTitle(for: platform) :
         NaiseSocialAppRoute.urls(for: platform).isEmpty ? "Share video" : "Open \(platform)"
     }
     private var theme: NaiseTheme { NaiseTheme(isDark: true) }
@@ -948,6 +948,10 @@ struct NaiseLocalEditorView: View {
         tool = item
         if item == .text {
             beginTyping()
+        } else if item == .time {
+            timeOverlay.value = Date().formatted(date: .omitted, time: .shortened)
+        } else if item == .date {
+            dateOverlay.value = Date().formatted(date: .abbreviated, time: .omitted)
         } else if item == .music && mix.songURL == nil {
             player.pause()
             showSongLibrary = true
@@ -1004,18 +1008,12 @@ struct NaiseLocalEditorView: View {
                                 .padding(3).overlay { if overlay.color == color { Circle().strokeBorder(ink, lineWidth: 1.5) } }
                         }.buttonStyle(.plain).accessibilityLabel(color.rawValue)
                     }
-                    Spacer(minLength: 0)
-                    Button { overlay.alignment = (overlay.alignment + 1) % 3 } label: {
-                        Image(systemName: ["text.alignleft", "text.aligncenter", "text.alignright"][overlay.alignment])
-                    }.accessibilityLabel("Text alignment")
-                    Button { overlay.background.toggle() } label: {
-                        Image(systemName: overlay.background ? "square.fill" : "square")
-                    }.accessibilityLabel("Text background")
-                    Button { overlay = NaiseEditorText() } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                    }.accessibilityLabel("Reset text")
                 }
-                HStack { Image(systemName: "textformat.size"); Slider(value: $overlay.scale, in: 0.025...0.20) }
+                HStack { Image(systemName: "arrow.left.and.right"); Slider(value: $overlay.x, in: 0.05...0.95) }
+                HStack {
+                    Image(systemName: "textformat.size").foregroundStyle(.secondary)
+                    Slider(value: $overlay.scale, in: 0.025...0.20)
+                }
             case .preview:
                 EmptyView()
             case .music:
@@ -1051,26 +1049,8 @@ struct NaiseLocalEditorView: View {
             case .cut:
                 trimControls
             case .time:
-                HStack {
-                    DatePicker("Time", selection: $timeValue, displayedComponents: .hourAndMinute)
-                        .datePickerStyle(.compact)
-                    Button("Add") { timeOverlay.value = timeValue.formatted(date: .omitted, time: .shortened) }
-                }
-                Button("Use current time") {
-                    timeValue = Date()
-                    timeOverlay.value = timeValue.formatted(date: .omitted, time: .shortened)
-                }
                 stampStyle($timeOverlay)
             case .date:
-                HStack {
-                    DatePicker("Date", selection: $dateValue, displayedComponents: .date)
-                        .datePickerStyle(.compact)
-                    Button("Add") { dateOverlay.value = dateValue.formatted(date: .abbreviated, time: .omitted) }
-                }
-                Button("Use today's date") {
-                    dateValue = Date()
-                    dateOverlay.value = dateValue.formatted(date: .abbreviated, time: .omitted)
-                }
                 stampStyle($dateOverlay)
             case .location:
                 HStack {
@@ -1136,6 +1116,7 @@ struct NaiseLocalEditorView: View {
     private func stampStyle(_ stamp: Binding<NaiseEditorText>) -> some View {
         VStack(spacing: 6) {
             if stamp.wrappedValue.hasText {
+                HStack { Image(systemName: "arrow.left.and.right"); Slider(value: stamp.x, in: 0.05...0.95) }
                 HStack(spacing: 8) {
                     Image(systemName: "textformat.size")
                     Slider(value: stamp.scale, in: 0.025...0.20)
