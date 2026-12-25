@@ -13,16 +13,24 @@ enum NaiseShareMenu {
 
     /// Presented with UIKit after any closing dialog is gone. iOS drops a menu that is opened
     /// while the destination dialog is still being dismissed.
-    static func present(_ video: URL) async throws {
+    /// With a platform, system actions are hidden so the chosen app is easier to find. iOS has no
+    /// public way to choose an app in this menu for the user.
+    static func present(_ video: URL, platform: String? = nil) async throws {
         guard let presenter = await availablePresenter() else {
             NaiseShareReport.add("Share menu: no free screen")
             throw Problem.busy
         }
         let file = try handOffCopy(of: video)
         let menu = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        menu.excludedActivityTypes = [.assignToContact, .addToReadingList, .print, .openInIBooks]
+        var hidden: [UIActivity.ActivityType] = [.assignToContact, .addToReadingList, .print, .openInIBooks]
+        if platform != nil {
+            hidden += [.airDrop, .message, .mail, .copyToPasteboard, .saveToCameraRoll, .markupAsPDF,
+                       .sharePlay, .collaborationInviteWithLink, .collaborationCopyLink, .addToHomeScreen]
+        }
+        menu.excludedActivityTypes = hidden
         menu.completionWithItemsHandler = { activity, completed, _, error in
             let name = activity?.rawValue ?? "none"
+            if let platform { NaiseShareExtensionID.learn(name, platform: platform) }
             NaiseShareReport.add("Share menu: \(name), completed \(completed)" + (error.map { ", \($0.localizedDescription)" } ?? ""))
         }
         if let popover = menu.popoverPresentationController {
@@ -39,14 +47,14 @@ enum NaiseShareMenu {
 
     /// A second name for the same file (no extra space), so replacing or clearing the
     /// original cannot interrupt an app that is still reading it.
-    static func handOffCopy(of video: URL) throws -> URL {
+    static func handOffCopy(of video: URL, pathExtension: String? = nil) throws -> URL {
         let files = FileManager.default
         handedOff.removeAll { item in
             guard Date().timeIntervalSince(item.date) > 1800 else { return false }
             try? files.removeItem(at: item.url)
             return true
         }
-        let ext = video.pathExtension.isEmpty ? "mp4" : video.pathExtension.lowercased()
+        let ext = pathExtension ?? (video.pathExtension.isEmpty ? "mp4" : video.pathExtension.lowercased())
         let copy = files.temporaryDirectory
             .appendingPathComponent("naise-share-\(UUID().uuidString.prefix(8)).\(ext)")
         do { try files.linkItem(at: video, to: copy) }
@@ -55,7 +63,7 @@ enum NaiseShareMenu {
         return copy
     }
 
-    private static func availablePresenter() async -> UIViewController? {
+    static func availablePresenter() async -> UIViewController? {
         for _ in 0..<60 {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             let window = scenes.first { $0.activationState == .foregroundActive }?.windows.first { $0.isKeyWindow }

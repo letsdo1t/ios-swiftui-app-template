@@ -115,6 +115,23 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), Data([1, 2, 3]))
     }
 
+    func testShareTrialsNeverTouchInstagram() {
+        XCTAssertTrue(NaiseShareTrial.options(for: "Instagram").isEmpty)
+        XCTAssertEqual(NaiseShareTrial.options(for: "Threads"), [.directExtension])
+        XCTAssertEqual(Set(NaiseShareTrial.allCases.map(\.title)).count, NaiseShareTrial.allCases.count)
+    }
+
+    func testOnlyTheMatchingShareExtensionIsRemembered() throws {
+        let name = "naise-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        NaiseShareExtensionID.learn("ph.telegra.Telegraph.Share", platform: "WhatsApp", defaults: defaults)
+        XCTAssertNil(NaiseShareExtensionID.stored(for: "WhatsApp", defaults: defaults))
+        NaiseShareExtensionID.learn("net.whatsapp.WhatsApp.ShareExtension", platform: "WhatsApp", defaults: defaults)
+        XCTAssertEqual(NaiseShareExtensionID.stored(for: "WhatsApp", defaults: defaults), "net.whatsapp.WhatsApp.ShareExtension")
+        XCTAssertNil(NaiseShareExtensionID.stored(for: "Threads", defaults: defaults))
+    }
+
     func testTikTokNeedsARegisteredHTTPSRedirect() {
         XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok"))
         XCTAssertFalse(NaiseTikTokShare.isValidRedirect(""))

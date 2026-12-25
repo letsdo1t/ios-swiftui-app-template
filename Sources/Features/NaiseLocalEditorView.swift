@@ -737,8 +737,16 @@ struct NaiseLocalEditorView: View {
             .disabled(!readyForAction)
             .accessibilityHint("Opens the video in the selected app, or the iOS share menu when that is not supported.")
             .contextMenu {
-                Button("Share via iOS Menu") { Task { await perform(.share) } }
+                Button("Share via iOS Menu") { Task { await perform(.share, fullMenu: true) } }
                     .disabled(!readyForAction)
+                if !NaiseShareTrial.options(for: platform).isEmpty {
+                    Menu("Share Tests") {
+                        ForEach(NaiseShareTrial.options(for: platform)) { trial in
+                            Button(trial.title) { Task { await perform(.share, trial: trial) } }
+                                .disabled(!readyForAction)
+                        }
+                    }
+                }
                 Button("Copy Share Report") { UIPasteboard.general.string = NaiseShareReport.text }
             }
             .confirmationDialog(shareTitle, isPresented: $choosingDestination, titleVisibility: .visible) {
@@ -803,7 +811,8 @@ struct NaiseLocalEditorView: View {
         editingText = false
     }
 
-    @MainActor private func perform(_ action: PreviewAction, destination: NaiseShareDestination? = nil) async {
+    @MainActor private func perform(_ action: PreviewAction, destination: NaiseShareDestination? = nil,
+                                    fullMenu: Bool = false, trial: NaiseShareTrial? = nil) async {
         guard readyForAction else { return }
         activeAction = action
         editingText = false
@@ -816,12 +825,16 @@ struct NaiseLocalEditorView: View {
             case .apply: tool = .preview
             case .save: try await onSave(file)
             case .share:
+                if let trial {
+                    try await NaiseShareTrialRunner.run(trial, file: file, platform: platform)
+                    return
+                }
                 let openedDirectly = try await onShare(file, destination)
                 if !openedDirectly {
                     guard outputs.selected?.url == file.url, scenePhase == .active else {
                         throw naiseEditorError("Sharing was interrupted. Try again.")
                     }
-                    try await NaiseShareMenu.present(file.url)
+                    try await NaiseShareMenu.present(file.url, platform: fullMenu ? nil : platform)
                 }
             }
         } catch is CancellationError {} catch {
