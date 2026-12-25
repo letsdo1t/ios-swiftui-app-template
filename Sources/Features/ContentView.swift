@@ -1945,6 +1945,7 @@ struct ContentView: View {
         // Never let an https link fall back to Safari without the video.
         let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
             url.scheme == "https" ? [.universalLinksOnly: true] : [:]
+        NaiseShareReturn.storyOpenedAt = destination == .facebookStory ? Date() : nil
         let opened = await UIApplication.shared.open(url, options: options)
         NaiseShareReport.add("Direct route: \(data.count) bytes ready, app opened \(opened)")
         if opened { return true }

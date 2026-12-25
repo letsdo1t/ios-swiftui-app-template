@@ -56,9 +56,9 @@ struct NaisePlusApp: App {
           }
         }
       }
-      .onOpenURL { NaiseTikTokShare.handle($0) }
+      .onOpenURL { NaiseShareReturn.handle($0) }
       .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-        if let url = activity.webpageURL { NaiseTikTokShare.handle(url) }
+        if let url = activity.webpageURL { NaiseShareReturn.handle(url) }
       }
       .preferredColorScheme((NaiseAppearance(rawValue: appearanceRaw) ?? .system).colorScheme)
     }

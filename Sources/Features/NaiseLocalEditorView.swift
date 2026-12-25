@@ -422,6 +422,9 @@ struct NaiseLocalEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardFrame = .null
         }
+        .onReceive(NotificationCenter.default.publisher(for: NaiseShareReturn.storyRefused)) { _ in
+            errorMessage = "Facebook did not open Story for this app. Choose Reels, or touch and hold Share for the iOS menu."
+        }
         .foregroundStyle(.white)
         .tint(.white)
         .interactiveDismissDisabled(true)

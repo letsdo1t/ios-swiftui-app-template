@@ -205,7 +205,7 @@ enum NaiseTikTokShare {
         pending = request
         return request.send { response in
             let share = response as? TikTokShareResponse
-            let result = "TikTok reply: \(share?.errorCode.rawValue ?? -1) \(share?.shareState.rawValue ?? -1)"
+            let result = "TikTok reply (not proof of the editor): error \(share?.errorCode.rawValue ?? -1), state \(share?.shareState.rawValue ?? -1)"
             Task { @MainActor in
                 NaiseShareReport.add(result)
                 pending = nil
@@ -213,8 +213,17 @@ enum NaiseTikTokShare {
         }
     }
 
+    /// The SDK reports success for any link that lacks TikTok's own fields, so another app
+    /// returning here must not be read as a TikTok reply.
+    nonisolated static func isReply(_ url: URL, to requestID: String?) -> Bool {
+        guard let requestID else { return false }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.contains { $0.name == "request_id" && $0.value == requestID }
+            && items.contains { ["share_state", "error_code", "errCode"].contains($0.name) }
+    }
+
     static func handle(_ url: URL) {
-        _ = TikTokURLHandler.handleOpenURL(url)
+        if isReply(url, to: pending?.requestID) { _ = TikTokURLHandler.handleOpenURL(url) }
     }
 
     private static func value(_ key: String) -> String {

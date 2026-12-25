@@ -132,6 +132,31 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertNil(NaiseShareExtensionID.stored(for: "Threads", defaults: defaults))
     }
 
+    func testOtherAppsReturningAreNotTikTokReplies() throws {
+        let facebook = try XCTUnwrap(URL(string: "fb1179527731486793://share"))
+        let reply = try XCTUnwrap(URL(string: "https://example.com/tiktok?request_id=abc&error_code=0&share_state=20000"))
+        XCTAssertFalse(NaiseTikTokShare.isReply(facebook, to: "abc"))
+        XCTAssertFalse(NaiseTikTokShare.isReply(reply, to: "other"))
+        XCTAssertFalse(NaiseTikTokShare.isReply(reply, to: nil))
+        XCTAssertTrue(NaiseTikTokShare.isReply(reply, to: "abc"))
+    }
+
+    func testAppReturnsAreLoggedWithoutPrivateValues() throws {
+        let url = try XCTUnwrap(URL(string: "fb1179527731486793://share?error_code=100&token=secret#error_message=nope"))
+        let text = NaiseShareReturn.summary(of: url)
+        XCTAssertTrue(text.contains("error_code=100"))
+        XCTAssertTrue(text.contains("error_message=nope"))
+        XCTAssertTrue(text.contains("token"))
+        XCTAssertFalse(text.contains("secret"))
+    }
+
+    func testOnlyAnImmediateFacebookReturnIsARefusal() {
+        let start = Date()
+        XCTAssertTrue(NaiseShareReturn.isRefusal(openedAt: start, now: start.addingTimeInterval(3)))
+        XCTAssertFalse(NaiseShareReturn.isRefusal(openedAt: start, now: start.addingTimeInterval(60)))
+        XCTAssertFalse(NaiseShareReturn.isRefusal(openedAt: nil, now: start))
+    }
+
     func testTikTokNeedsARegisteredHTTPSRedirect() {
         XCTAssertTrue(NaiseTikTokShare.isValidRedirect("https://example.com/tiktok"))
         XCTAssertFalse(NaiseTikTokShare.isValidRedirect(""))

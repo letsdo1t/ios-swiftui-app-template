@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// Routes that still need proof on a real iPhone. They are reached only from the share button's
 /// long-press menu, so the normal buttons keep the confirmed behavior until a trial works.
 enum NaiseShareTrial: String, CaseIterable, Identifiable {
-    case storyPlainLink, storySDR, storyPhoto
+    case storyItems, storySticker
     case whatsAppFile, directExtension
     case tikTokKit
 
@@ -15,7 +15,7 @@ enum NaiseShareTrial: String, CaseIterable, Identifiable {
 
     static func options(for platform: String) -> [Self] {
         switch platform {
-        case "Facebook": return [.storyPlainLink, .storySDR, .storyPhoto]
+        case "Facebook": return [.storyItems, .storySticker]
         case "WhatsApp": return [.whatsAppFile, .directExtension]
         case "TikTok": return [.directExtension, .tikTokKit]
         case "Threads": return [.directExtension]
@@ -25,9 +25,8 @@ enum NaiseShareTrial: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .storyPlainLink: return "Test 1: Story, plain link"
-        case .storySDR: return "Test 2: Story, H.264 SDR"
-        case .storyPhoto: return "Test 3: Story, photo only"
+        case .storyItems: return "Test 4: Story, separate items"
+        case .storySticker: return "Test 5: Story, sticker and colors"
         case .whatsAppFile: return "Test 1: WhatsApp file"
         case .directExtension: return "Direct test"
         case .tikTokKit: return "Share Kit test (saves to Photos)"
@@ -66,7 +65,7 @@ enum NaiseShareTrialRunner {
     static func run(_ trial: NaiseShareTrial, file: NaiseLocalOutput, platform: String) async throws {
         NaiseShareReport.begin("\(platform) \(trial.title)", file: file)
         switch trial {
-        case .storyPlainLink, .storySDR, .storyPhoto: try await story(trial, file: file)
+        case .storyItems, .storySticker: try await story(trial, file: file)
         case .whatsAppFile: try await whatsAppFile(file)
         case .directExtension: try await directExtension(file, platform: platform)
         case .tikTokKit: try await tikTokKit(file)
@@ -75,60 +74,45 @@ enum NaiseShareTrialRunner {
 
     // MARK: Facebook Story
 
+    /// The plain link, H.264 SDR and photo versions were all refused on a device, so the
+    /// format is not the cause. These two change only the pasteboard layout.
     private static func story(_ trial: NaiseShareTrial, file: NaiseLocalOutput) async throws {
-        let seconds = try await NaiseShareDestination.duration(of: file.url)
-        if trial != .storyPhoto, let problem = NaiseShareDestination.facebookStory.lengthProblem(duration: seconds) {
-            throw failure(problem)
-        }
-        var item: [String: Any] = ["com.facebook.sharedSticker.appID": NaiseShareDestination.metaAppID]
-        switch trial {
-        case .storyPhoto:
-            item["com.facebook.sharedSticker.backgroundImage"] = try await firstFrame(of: file.url)
-        case .storySDR:
-            let copy = try await sdrCopy(of: file.url)
-            defer { try? FileManager.default.removeItem(at: copy) }
-            item["com.facebook.sharedSticker.backgroundVideo"] = try Data(contentsOf: copy)
-        default:
+        let appID: [String: Any] = ["com.facebook.sharedSticker.appID": NaiseShareDestination.metaAppID]
+        let items: [[String: Any]]
+        if trial == .storySticker {
+            var item = appID
+            item["com.facebook.sharedSticker.stickerImage"] = try await firstFrame(of: file.url)
+            item["com.facebook.sharedSticker.backgroundTopColor"] = "#222222"
+            item["com.facebook.sharedSticker.backgroundBottomColor"] = "#000000"
+            items = [item]
+        } else {
+            let seconds = try await NaiseShareDestination.duration(of: file.url)
+            if let problem = NaiseShareDestination.facebookStory.lengthProblem(duration: seconds) { throw failure(problem) }
             guard let data = try await NaiseShareDestination.facebookStory.videoData(for: file) else {
                 throw failure("This video cannot be prepared for the test.")
             }
-            item["com.facebook.sharedSticker.backgroundVideo"] = data
+            // Meta's own Reels sample uses one pasteboard item per value.
+            items = [["com.facebook.sharedSticker.backgroundVideo": data], appID]
         }
         try Task.checkCancellation()
         guard let url = URL(string: "facebook-stories://share"), UIApplication.shared.canOpenURL(url) else {
             throw failure("Facebook is not installed.")
         }
-        UIPasteboard.general.setItems([item], options: [.expirationDate: Date().addingTimeInterval(300)])
+        UIPasteboard.general.setItems(items, options: [.expirationDate: Date().addingTimeInterval(300)])
+        NaiseShareReturn.storyOpenedAt = Date()
         let opened = await UIApplication.shared.open(url)
-        NaiseShareReport.add("Story test: app opened \(opened)")
+        NaiseShareReport.add("Story test: Facebook opened \(opened) (not proof of the editor)")
     }
 
     private static func firstFrame(of url: URL) async throws -> Data {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1920, height: 1920)
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
         let frame = try await generator.image(at: .zero).image
-        guard let data = UIImage(cgImage: frame).jpegData(compressionQuality: 0.95) else {
+        guard let data = UIImage(cgImage: frame).pngData() else {
             throw failure("A photo could not be made from the video.")
         }
         return data
-    }
-
-    /// Temporary H.264 SDR 1080p copy. The master is only read.
-    private static func sdrCopy(of source: URL) async throws -> URL {
-        guard let session = AVAssetExportSession(asset: AVURLAsset(url: source), presetName: AVAssetExportPreset1920x1080) else {
-            throw failure("This iPhone cannot prepare the test copy.")
-        }
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("naise-share-\(UUID().uuidString).mp4")
-        session.outputURL = output
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-        await session.export()
-        guard session.status == .completed else {
-            try? FileManager.default.removeItem(at: output)
-            throw session.error ?? failure("The test copy could not be created.")
-        }
-        return output
     }
 
     // MARK: WhatsApp file type
