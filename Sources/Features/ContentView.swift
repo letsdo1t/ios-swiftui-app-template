@@ -1245,7 +1245,8 @@ struct ContentView: View {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [theme.backgroundSheen, .clear], center: .top, startRadius: 0, endRadius: 360)
             NaiseSeasonalLayer(mode: seasonalBackgroundMode, isDark: dark,
-                               permitsMotion: seasonalMotionAllowed, gentle: processing)
+                               permitsMotion: seasonalMotionAllowed, gentle: processing,
+                               behindTitle: page == 0)
         }
     }
 
@@ -1507,7 +1508,7 @@ struct ContentView: View {
 
     private var homeHeader: some View {
         HStack(spacing: 8) {
-            NaiseHomeTitle(mode: seasonalBackgroundMode, isDark: dark)
+            NaiseHomeTitle(mode: seasonalBackgroundMode, isDark: dark, active: !processing)
             Spacer(minLength: 2)
             Button { showPremium = true } label: {
                 HStack(spacing: 5) {
@@ -3575,7 +3576,7 @@ struct NaiseFullscreenPlayer: View {
 private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
     case christmas, newYear, lunarNewYear, ramadan, aidilfitri, aidiladha
     case deepavali, thaipusam, wesak, awalMuharram, maulidurRasul
-    case merdeka, malaysiaDay, kaamatan, gawai, midAutumn
+    case labourDay, agongBirthday, merdeka, malaysiaDay, kaamatan, gawai, midAutumn
 
     var id: String { rawValue }
 
@@ -3592,6 +3593,8 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .wesak: return "Wesak"
         case .awalMuharram: return "Awal Muharram"
         case .maulidurRasul: return "Maulidur Rasul"
+        case .labourDay: return "Labour Day"
+        case .agongBirthday: return "Agong's Birthday"
         case .merdeka: return "Hari Merdeka"
         case .malaysiaDay: return "Malaysia Day"
         case .kaamatan: return "Kaamatan"
@@ -3627,57 +3630,99 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    func titleEdge(isDark: Bool) -> Color {
-        let palette = colors(isDark: isDark)
+    /// Thin festive edges around the silver Home title, plus an optional glow.
+    struct TitleStyle {
+        let top: UInt32
+        let bottom: UInt32
+        var glow: UInt32?
+    }
+
+    var titleStyle: TitleStyle {
         switch self {
-        case .newYear, .aidilfitri, .maulidurRasul: return palette[1]
-        case .kaamatan: return palette[2]
-        case .malaysiaDay: return palette[3]
-        default: return palette[0]
+        case .newYear: return TitleStyle(top: 0x8FE3EE, bottom: 0xB05A9A)
+        case .lunarNewYear: return TitleStyle(top: 0xF04A50, bottom: 0xB41E28)
+        case .aidilfitri: return TitleStyle(top: 0xF2C45A, bottom: 0x1D8A50)
+        case .aidiladha: return TitleStyle(top: 0xF0A04A, bottom: 0x1D8A50)
+        case .awalMuharram: return TitleStyle(top: 0xF2B44A, bottom: 0x1D8A50)
+        case .maulidurRasul: return TitleStyle(top: 0xBFE9F0, bottom: 0x1D8A50)
+        case .malaysiaDay: return TitleStyle(top: 0xEE4038, bottom: 0x24368E)
+        case .christmas: return TitleStyle(top: 0xFFFFFF, bottom: 0x1D7A46)
+        case .thaipusam: return TitleStyle(top: 0xFFD98A, bottom: 0xA8641A, glow: 0xE8962A)
+        case .ramadan: return TitleStyle(top: 0x5AD08C, bottom: 0x1D8A50, glow: 0x22A860)
+        case .labourDay: return TitleStyle(top: 0x8FD0D8, bottom: 0xD8A82A)
+        case .wesak: return TitleStyle(top: 0xF47AA4, bottom: 0xC08A78)
+        case .agongBirthday: return TitleStyle(top: 0xF0C050, bottom: 0xB02A28)
+        case .merdeka: return TitleStyle(top: 0xEE3A44, bottom: 0x24489E)
+        case .deepavali: return TitleStyle(top: 0xF08A3A, bottom: 0x7A3A9A)
+        case .kaamatan: return TitleStyle(top: 0xF2B44A, bottom: 0x2A8A4A)
+        case .gawai: return TitleStyle(top: 0xF2B44A, bottom: 0xB0402A)
+        case .midAutumn: return TitleStyle(top: 0xFFD98A, bottom: 0xB4402A)
         }
     }
 
-    // Three small ornaments beside the Home title, largest first.
+    /// Background light for each celebration: upper right, then lower left.
+    var wash: (UInt32, UInt32) {
+        switch self {
+        case .newYear: return (0x4A5ACB, 0xA8487E)
+        case .lunarNewYear: return (0xD3242F, 0xB8651A)
+        case .ramadan: return (0x12804A, 0x8A6A1E)
+        case .aidilfitri: return (0x169A54, 0x9A7A1E)
+        case .aidiladha: return (0x147A48, 0xA0702A)
+        case .deepavali: return (0xC2571A, 0x7A2FA0)
+        case .thaipusam: return (0xC07A14, 0x8A3A12)
+        case .wesak: return (0xC2487A, 0xB0803A)
+        case .awalMuharram: return (0x147A5A, 0x8A6A1E)
+        case .maulidurRasul: return (0x168A5E, 0x3A7A8A)
+        case .merdeka: return (0xC42430, 0x2440A8)
+        case .malaysiaDay: return (0x2440A8, 0xC42430)
+        case .labourDay: return (0x3A6A86, 0xA87A14)
+        case .agongBirthday: return (0xB8860E, 0xA82028)
+        case .christmas: return (0xB42430, 0x14784A)
+        case .kaamatan: return (0xB8860E, 0x2A7A3A)
+        case .gawai: return (0x2A7A3A, 0xB0502A)
+        case .midAutumn: return (0xB87A1E, 0x8A2A4A)
+        }
+    }
+
+    /// Full title artwork from the asset catalog; the remaining themes draw small ornaments instead.
+    var titleArt: String? {
+        titleMotifs.isEmpty ? "festive-title-\(rawValue)" : nil
+    }
+
     var titleMotifs: [String] {
         switch self {
-        case .christmas: return ["naise.treesnow", "naise.giftred", "naise.giftgreen"]
-        case .newYear: return ["sparkles", "star.fill", "sparkle"]
-        case .lunarNewYear: return ["naise.lantern", "naise.angpau", "naise.mandarin"]
-        case .ramadan: return ["naise.moonstar", "naise.masjid", "naise.pelita"]
-        case .aidilfitri: return ["naise.ketupat", "naise.duitraya", "naise.pelita"]
-        case .aidiladha: return ["naise.masjid", "naise.moonstar", "naise.duitraya"]
-        case .deepavali: return ["naise.kolam", "naise.diya", "naise.candle"]
-        case .thaipusam: return ["naise.kudam", "naise.feather", "flame.fill"]
-        case .wesak: return ["naise.lotus", "naise.lantern", "naise.candle"]
-        case .awalMuharram: return ["naise.moonstar", "star.fill", "sparkle"]
-        case .maulidurRasul: return ["naise.masjid", "naise.moonstar", "star.fill"]
-        case .merdeka: return ["flag.fill", "naise.bungaraya", "naise.moonstar"]
-        case .malaysiaDay: return ["naise.wau", "naise.bungaraya", "flag.fill"]
         case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi"]
         case .gawai: return ["naise.feather", "naise.padi", "leaf.fill"]
-        case .midAutumn: return ["naise.lantern", "naise.mooncake", "hare.fill"]
+        case .midAutumn: return ["art.lantern", "naise.mooncake", "hare.fill"]
+        default: return []
         }
+    }
+
+    static func color(_ hex: UInt32) -> Color {
+        Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 
     // Small, familiar seasonal motifs; never enter the video composition.
     var glyphs: [String] {
         switch self {
-        case .christmas: return ["snowflake", "naise.snow", "snowflake", "gift.fill", "naise.snow", "snowflake", "star.fill"]
-        case .newYear: return ["sparkle", "star.fill", "sparkles", "circle.fill"]
-        case .lunarNewYear: return ["naise.lantern", "naise.angpau", "naise.mandarin", "naise.lantern", "naise.angpau", "naise.firecracker", "naise.lantern"]
-        case .ramadan: return ["naise.moonstar", "naise.pelita", "star.fill", "naise.masjid", "sparkle", "naise.lantern", "star.fill"]
-        case .aidilfitri: return ["naise.moonstar", "naise.ketupat", "naise.duitraya", "naise.ketupat", "naise.pelita", "naise.duitraya", "naise.ketupat"]
-        case .aidiladha: return ["naise.moonstar", "naise.masjid", "naise.duitraya", "star.fill", "naise.duitraya", "naise.ketupat", "sparkle"]
-        case .deepavali: return ["naise.diya", "naise.candle", "naise.kolam", "naise.diya", "naise.candle", "naise.kolam", "naise.diya"]
-        case .thaipusam: return ["naise.kudam", "flame.fill", "naise.feather", "naise.kudam", "flame.fill", "naise.feather", "sparkle"]
-        case .wesak: return ["naise.lotus", "naise.candle", "naise.lotus", "naise.lantern", "naise.lotus", "naise.candle", "naise.lotus"]
-        case .awalMuharram: return ["naise.moonstar", "star.fill", "sparkle", "star.fill"]
-        case .maulidurRasul: return ["naise.masjid", "star.fill", "naise.moonstar", "sparkle"]
-        case .merdeka: return ["flag.fill", "naise.moonstar", "flag.fill", "star.fill", "naise.bungaraya", "flag.fill", "naise.moonstar"]
-        case .malaysiaDay: return ["naise.bungaraya", "naise.moonstar", "naise.wau", "star.fill"]
+        case .christmas: return ["snowflake", "naise.snow", "snowflake", "art.giftred", "naise.snow", "snowflake", "naise.snow", "snowflake", "naise.snow", "snowflake", "art.giftgreen", "naise.snow", "snowflake", "naise.snow"]
+        case .newYear: return ["art.fireworkgold", "art.fireworkteal", "art.fireworkpink", "sparkle"]
+        case .lunarNewYear: return ["art.lantern", "art.angpau", "art.mandarin", "art.lantern", "art.angpau", "naise.firecracker", "art.lantern"]
+        case .ramadan: return ["art.crescent", "art.fanous", "star.fill", "art.masjid", "sparkle", "art.fanous", "star.fill"]
+        case .aidilfitri: return ["art.moonstar", "art.ketupat", "art.duitraya", "art.ketupat", "art.pelita", "art.duitraya", "art.ketupat"]
+        case .aidiladha: return ["art.moonstar", "art.masjid", "art.sheep", "star.fill", "art.sheep", "sparkle", "art.sheep"]
+        case .deepavali: return ["art.diya", "art.candle", "art.kolam", "art.diya", "art.candle", "art.kolam", "art.diya"]
+        case .thaipusam: return ["art.pot", "art.diya", "art.peacock", "art.pot", "art.diya", "art.peacock", "sparkle"]
+        case .wesak: return ["art.lotus", "art.candle", "art.lotus", "art.lotus", "art.candle", "art.lotus", "art.lotus"]
+        case .awalMuharram: return ["art.moonstar", "star.fill", "art.goldstar", "sparkle"]
+        case .maulidurRasul: return ["art.masjid", "art.goldstar", "art.moonstar", "sparkle"]
+        case .labourDay: return ["art.gear", "art.wrench", "art.gear", "art.hardhat", "art.gear", "art.wrench", "art.gear"]
+        case .agongBirthday: return ["art.crown", "art.flag", "star.fill", "art.hibiscus", "sparkle", "art.flag", "star.fill"]
+        case .merdeka: return ["art.flag", "art.hibiscus", "art.flag", "star.fill", "art.flag", "art.hibiscus", "art.map"]
+        case .malaysiaDay: return ["art.hibiscus", "art.flag", "naise.wau", "art.map"]
         case .kaamatan: return ["naise.padi", "leaf.fill", "naise.padi", "naise.padi"]
         case .gawai: return ["naise.feather", "leaf.fill", "naise.padi", "leaf"]
-        case .midAutumn: return ["naise.mooncake", "naise.lantern", "hare.fill", "naise.lantern"]
+        case .midAutumn: return ["naise.mooncake", "art.lantern", "hare.fill", "art.lantern"]
         }
     }
 
@@ -3700,6 +3745,8 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
         case .wesak: return [gold, silver, violet]
         case .awalMuharram, .maulidurRasul: return [emerald, silver, gold]
         case .merdeka, .malaysiaDay: return [red, silver, blue, gold]
+        case .labourDay: return [silver, gold, amber]
+        case .agongBirthday: return [gold, silver, gold, red]
         case .kaamatan, .gawai: return [gold, emerald, amber]
         case .midAutumn: return [gold, red, silver]
         }
@@ -3731,19 +3778,16 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             p.y = f
             p.degrees = t * (index % 2 == 0 ? 14 : -11)
             p.opacity = Self.edgeFade(f)
-        case .newYear: // Fireworks: sparks burst outward, slow down and fade.
-            let group = Double(index % 2)
-            let clock = t / 4.5 + group * 0.5 + 0.3
+        case .newYear: // Fireworks open at a new spot every few seconds, then fade.
+            let clock = t / (3.6 + 0.5 * Double(index % 3)) + b
             let f = Self.loop(clock)
             let round = clock.rounded(.down)
-            let angle = (seed / Double(max(1, count))) * 2 * Double.pi + round
-            let reach = 0.26 * (1 - pow(1 - f, 3))
-            p.x = 0.22 + 0.56 * Self.loop(round * 0.618 + group * 0.45) + reach * cos(angle)
-            p.y = 0.18 + 0.30 * Self.loop(round * 0.382 + group * 0.3) + reach * 0.6 * sin(angle) + 0.05 * f * f
-            p.scale = size * (0.5 + 0.7 * f)
-            p.opacity = min(1, f * 8) * (1 - f)
+            p.x = 0.10 + 0.80 * Self.loop(round * 0.618 + a)
+            p.y = 0.06 + 0.80 * Self.loop(round * 0.382 + b)
+            p.scale = 0.5 + 2.9 * (1 - pow(1 - f, 3))
+            p.opacity = min(1, f * 10) * (1 - f)
         case .lunarNewYear: // Lanterns and firecrackers swing from the top while ang pow and oranges drift down.
-            if glyph == "naise.lantern" || glyph == "naise.firecracker" {
+            if glyph == "art.lantern" || glyph == "naise.firecracker" {
                 let swing = sin(t * 1.1 + seed * 0.8)
                 p.x = slot + 0.012 * swing
                 p.y = 0.08 + 0.06 * Double(index % 3)
@@ -3752,54 +3796,82 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             } else {
                 p = Self.flutter(p, x: a, start: b, seed: seed, seconds: t)
             }
-        case .ramadan: // Night sky: moon and stars stay still and twinkle.
-            let glow = 0.5 + 0.5 * sin(t * 0.9 + seed * 2.1)
-            p.y = 0.05 + b * 0.55
-            p.scale = size * (0.88 + 0.16 * glow)
-            p.opacity = 0.35 + 0.65 * glow
+        case .ramadan: // Crescent glows, lanterns sway from the top, a masjid stands still, stars twinkle.
+            switch glyph {
+            case "art.crescent":
+                p = Pose(x: 0.80, y: 0.14, scale: 1.8 + 0.05 * sin(t * 0.8), degrees: 0, opacity: 0.85 + 0.15 * sin(t * 0.8))
+            case "art.fanous":
+                let swing = sin(t * 0.9 + seed)
+                p.x = 0.08 + 0.10 * seed + 0.010 * swing
+                p.y = 0.10 + 0.06 * Double(index % 2)
+                p.scale = 1.2
+                p.degrees = 9 * swing
+            case "art.masjid":
+                p = Pose(x: 0.82, y: 0.88, scale: 2.0, degrees: 0, opacity: 0.85)
+            default:
+                let glow = 0.5 + 0.5 * sin(t * 0.9 + seed * 2.1)
+                p.y = 0.05 + b * 0.75
+                p.scale = size * (0.70 + 0.16 * glow)
+                p.opacity = 0.30 + 0.70 * glow
+            }
         case .aidilfitri: // Moon and star glow, ketupat swing, duit raya flutters down, pelita flickers.
             switch glyph {
-            case "naise.moonstar":
+            case "art.moonstar":
                 p = Pose(x: 0.80, y: 0.13, scale: 1.7 + 0.05 * sin(t * 0.8), degrees: -14,
                          opacity: 0.85 + 0.15 * sin(t * 0.8))
-            case "naise.ketupat":
+            case "art.ketupat":
                 let swing = sin(t * 1.0 + seed * 1.3)
                 p.x = 0.10 + 0.09 * seed + 0.012 * swing
                 p.y = 0.09 + 0.05 * Double(index % 3)
                 p.scale = size * 1.2
                 p.degrees = 13 * swing
-            case "naise.pelita":
+            case "art.pelita":
                 p = Self.flame(p, x: 0.14, y: 0.88, seed: seed, seconds: t)
             default:
                 p = Self.flutter(p, x: a, start: b, seed: seed, seconds: t)
             }
-        case .aidiladha: // Moon and star over a still masjid; duit raya and ketupat glide past slowly.
+        case .aidiladha: // Moon over a still masjid; sheep stroll along the bottom; stars twinkle.
             switch glyph {
-            case "naise.moonstar":
-                p = Pose(x: 0.20, y: 0.13, scale: 1.7 + 0.05 * sin(t * 0.7), degrees: -14,
-                         opacity: 0.85 + 0.15 * sin(t * 0.7))
-            case "naise.masjid":
-                p = Pose(x: 0.80, y: 0.87, scale: 2.0, degrees: 0, opacity: 0.80)
-            default:
-                let f = Self.loop(slot + t * 0.013)
-                p.x = -0.06 + 1.12 * f
-                p.y = 0.20 + 0.55 * a - 0.10 * f
-                p.degrees = 8 * sin(t * 0.5 + seed)
+            case "art.moonstar":
+                p = Pose(x: 0.18, y: 0.13, scale: 1.7 + 0.05 * sin(t * 0.7), degrees: 0, opacity: 0.85 + 0.15 * sin(t * 0.7))
+            case "art.masjid":
+                p = Pose(x: 0.82, y: 0.80, scale: 2.0, degrees: 0, opacity: 0.85)
+            case "art.sheep":
+                let f = Self.loop(slot + t * 0.014)
+                p.x = -0.10 + 1.20 * f
+                p.y = 0.90 - 0.006 * abs(sin(t * 3.0 + seed))
+                p.scale = 1.05 + 0.10 * Double(index % 3)
+                p.degrees = 2.5 * sin(t * 3.0 + seed)
                 p.opacity = Self.edgeFade(f)
+            default:
+                let glow = 0.5 + 0.5 * sin(t * 0.9 + seed * 2.1)
+                p.y = 0.05 + b * 0.55
+                p.scale = size * 0.8
+                p.opacity = 0.30 + 0.70 * glow
             }
         case .deepavali: // Diyas and candles flicker along the bottom; kolam patterns turn slowly above.
-            if glyph == "naise.kolam" {
+            if glyph == "art.kolam" {
                 p = Pose(x: index % 2 == 0 ? 0.16 : 0.84, y: index % 2 == 0 ? 0.15 : 0.32,
                          scale: 1.9, degrees: t * (index % 2 == 0 ? 7 : -7), opacity: 0.85)
             } else {
                 p = Self.flame(p, x: slot, y: 0.87 - 0.03 * Double(index % 2), seed: seed, seconds: t)
             }
-        case .thaipusam: // Embers rise quickly on a wavy path and shrink.
-            let f = Self.loop(b + t * (0.035 + Double(index % 3) * 0.008))
-            p.x = a + 0.05 * sin(f * 9 + seed)
-            p.y = 1 - f
-            p.scale = size * (1.15 - 0.6 * f)
-            p.opacity = Self.edgeFade(f) * (1 - 0.5 * f)
+        case .thaipusam: // Lamps flicker below, pots bob, peacock feathers drift down, sparks rise.
+            switch glyph {
+            case "art.diya":
+                p = Self.flame(p, x: index % 2 == 0 ? 0.70 : 0.28, y: 0.88, seed: seed, seconds: t)
+            case "art.pot":
+                p.x = index % 2 == 0 ? 0.10 : 0.90
+                p.y = 0.86 + 0.008 * sin(t * 0.9 + seed)
+                p.scale = 1.5
+            case "art.peacock":
+                p = Self.flutter(p, x: index == 2 ? 0.18 : 0.80, start: b, seed: seed, seconds: t)
+            default:
+                let f = Self.loop(b + t * 0.04)
+                p.x = a + 0.05 * sin(f * 9 + seed)
+                p.y = 1 - f
+                p.opacity = Self.edgeFade(f)
+            }
         case .wesak: // Lotuses float across water near the bottom.
             let f = Self.loop(slot + t * 0.010)
             let bob = sin(t * 0.8 + seed * 1.4)
@@ -3819,6 +3891,20 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             p.y = 0.40 + (b - 0.5) * (0.65 + 0.25 * breath)
             p.scale = size * (0.75 + 0.45 * breath)
             p.opacity = 0.30 + 0.70 * breath
+        case .labourDay: // Gears turn against each other, wrenches rock, a helmet bobs.
+            p.y = 0.08 + 0.84 * b
+            p.scale = 1.1 + 0.35 * Double(index % 3)
+            switch glyph {
+            case "art.gear": p.degrees = t * (index % 4 == 0 ? 16 : -16)
+            case "art.wrench": p.degrees = 18 * sin(t * 1.2 + seed)
+            default: p.y += 0.010 * sin(t * 1.1)
+            }
+        case .agongBirthday: // The crown shines above while flags, hibiscus and stars fall like confetti.
+            if glyph == "art.crown" {
+                p = Pose(x: 0.80, y: 0.15, scale: 1.8 + 0.06 * sin(t * 0.9), degrees: 5 * sin(t * 0.5), opacity: 1)
+            } else {
+                p = Self.flutter(p, x: a, start: b, seed: seed, seconds: t)
+            }
         case .merdeka: // Flags stream past in a wave.
             let f = Self.loop(slot + t * 0.028)
             p.x = -0.06 + 1.12 * f
@@ -3915,6 +4001,12 @@ private enum NaiseFestiveTheme: String, CaseIterable, Identifiable {
             consider(.newYear, y, 1, 1, before: 4, after: 2)
             consider(.merdeka, y, 8, 31, before: 2, after: 1)
             consider(.malaysiaDay, y, 9, 16, before: 1, after: 1)
+            consider(.labourDay, y, 5, 1, before: 1, after: 0)
+            // Official birthday: first Monday of June.
+            if let june = gregorian.date(from: DateComponents(year: y, month: 6, day: 1)) {
+                let weekday = gregorian.component(.weekday, from: june)
+                consider(.agongBirthday, y, 6, 1 + (9 - weekday) % 7, before: 0, after: 0)
+            }
             consider(.kaamatan, y, 5, 30, before: 0, after: 1)
             consider(.gawai, y, 6, 1, before: 0, after: 1)
         }
@@ -4008,6 +4100,8 @@ private struct NaiseSeasonalGlyph: View {
                     Capsule().frame(width: 18, height: 1.3)
                 }
                 .frame(width: 24, height: 24)
+            case _ where name.hasPrefix("art."):
+                Image("festive-art-" + name.dropFirst(4)).resizable().scaledToFit()
             case _ where NaiseFestiveArt.contains(name):
                 NaiseFestiveArt(name: name)
             default:
@@ -4025,6 +4119,7 @@ struct NaiseSeasonalLayer: View {
     let isDark: Bool
     let permitsMotion: Bool
     let gentle: Bool
+    var behindTitle = false
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var now = Date()
@@ -4038,7 +4133,8 @@ struct NaiseSeasonalLayer: View {
             Color.clear
             if let festival {
                 NaiseSeasonalBackground(festival: festival, isDark: isDark,
-                    animate: phase == .active && !reduceMotion && permitsMotion, gentle: gentle)
+                    animate: phase == .active && !reduceMotion && permitsMotion, gentle: gentle,
+                    behindTitle: behindTitle)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -4052,65 +4148,123 @@ struct NaiseSeasonalLayer: View {
     }
 }
 
-/// Two-line Home title with ornaments for the active celebration. Static, so it costs nothing to keep on screen.
+/// Two-line Home title with artwork for the active celebration, a light sweep and a springy entrance.
 private struct NaiseHomeTitle: View {
-    static let height: CGFloat = 80
+    static let height: CGFloat = 92
     let mode: String
     let isDark: Bool
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
+    @State private var swept = false
 
     var body: some View {
         let festival = NaiseFestiveTheme.resolve(mode: mode, on: Date())
-        let snowy = festival == .christmas
-        let edge: Color? = festival.map { snowy ? .white : $0.titleEdge(isDark: isDark) }
-        VStack(alignment: .leading, spacing: -4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    line("Video", edge: edge, snowy: snowy)
-                    if let festival { ornaments(festival) }
-                }
-                line("Video", edge: edge, snowy: snowy)
+        // Letters and artwork must keep their relative positions, so the whole title scales as one.
+        ViewThatFits(in: .horizontal) {
+            title(festival, scale: 1)
+            title(festival, scale: 0.85)
+            title(festival, scale: 0.68)
+        }
+        .onAppear { arrived = true }
+        .task(id: active) {
+            guard active, !reduceMotion else { return }
+            while !Task.isCancelled {
+                var reset = Transaction()
+                reset.disablesAnimations = true
+                withTransaction(reset) { swept = false }
+                try? await Task.sleep(for: .seconds(2.2))
+                withAnimation(.easeInOut(duration: 1.3)) { swept = true }
+                try? await Task.sleep(for: .seconds(3.4))
             }
-            line("Enhancement", edge: edge, snowy: snowy)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Video Enhancement")
         .accessibilityAddTraits(.isHeader)
     }
 
-    private func line(_ text: String, edge: Color?, snowy: Bool) -> some View {
-        let colors: [Color]
-        if !isDark {
-            colors = [Color(red: 0.23, green: 0.25, blue: 0.28), Color(red: 0.08, green: 0.09, blue: 0.10)]
-        } else if snowy {
-            // Cooler silver, so the white snow stands out.
-            colors = [Color(red: 0.76, green: 0.80, blue: 0.85), Color(red: 0.53, green: 0.58, blue: 0.64)]
-        } else {
-            colors = [.white, Color(red: 0.66, green: 0.69, blue: 0.72)]
-        }
-        return ZStack {
-            if let edge {
-                // Raised copies color the top edge of every letter: snow at Christmas,
-                // the celebration's own color otherwise.
-                if snowy { label(text).foregroundStyle(edge).offset(y: -2.4) }
-                label(text).foregroundStyle(edge).offset(y: snowy ? -1.2 : -1.6)
+    private func title(_ festival: NaiseFestiveTheme?, scale: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: -10 * scale) {
+            HStack(alignment: .bottom, spacing: 10 * scale) {
+                line("Video", festival, scale)
+                if let festival, !festival.titleMotifs.isEmpty { ornaments(festival, scale) }
             }
-            label(text).foregroundStyle(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+            line("Enhancement", festival, scale)
+        }
+        .fixedSize()
+        .overlay {
+            if active && !reduceMotion {
+                // Light crossing the letters only.
+                GeometryReader { space in
+                    LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 60 * scale, height: space.size.height * 1.6)
+                        .rotationEffect(.degrees(18))
+                        .offset(x: swept ? space.size.width + 40 : -110 * scale, y: -space.size.height * 0.3)
+                }
+                .mask {
+                    VStack(alignment: .leading, spacing: -10 * scale) {
+                        label("Video", scale)
+                        label("Enhancement", scale)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let art = festival?.titleArt {
+                // Artwork canvas: 416 x 150 units, letters starting at (24, 40).
+                Image(art)
+                    .resizable()
+                    .frame(width: 241 * scale, height: 87 * scale)
+                    .offset(x: -14 * scale, y: -15 * scale)
+                    // Ornaments spring into place when Home opens.
+                    .scaleEffect(arrived || reduceMotion ? 1 : 0.7, anchor: .leading)
+                    .opacity(arrived || reduceMotion ? 1 : 0)
+                    .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.6).delay(0.15), value: arrived)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 32, weight: .bold))
-            .tracking(-0.9)
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
+    private func line(_ text: String, _ festival: NaiseFestiveTheme?, _ scale: CGFloat) -> some View {
+        let style = festival?.titleStyle
+        // The letters stay silver in every theme.
+        let face = isDark
+            ? [NaiseFestiveTheme.color(0xFFFFFF), NaiseFestiveTheme.color(0xAEB5BE)]
+            : [NaiseFestiveTheme.color(0x3A3F47), NaiseFestiveTheme.color(0x14161A)]
+        return ZStack {
+            if let style {
+                label(text, scale)
+                    .foregroundStyle(NaiseFestiveTheme.color(style.bottom))
+                    .shadow(color: isDark ? style.glow.map { NaiseFestiveTheme.color($0).opacity(0.75) } ?? .clear : .clear, radius: 7 * scale)
+                    .offset(x: 0.8 * scale, y: 1.1 * scale)
+                if festival == .christmas {
+                    // Snow resting on the top edge of every letter.
+                    label(text, scale).foregroundStyle(NaiseFestiveTheme.color(0xC8202F)).offset(x: 0.5 * scale, y: 0.6 * scale)
+                    label(text, scale).foregroundStyle(NaiseFestiveTheme.color(0xDCE9F6)).offset(y: -2.6 * scale)
+                    label(text, scale).foregroundStyle(.white).offset(y: -1.8 * scale)
+                    label(text, scale).foregroundStyle(.white).offset(y: -1.0 * scale)
+                } else {
+                    label(text, scale).foregroundStyle(NaiseFestiveTheme.color(style.top)).offset(x: -0.4 * scale, y: -0.9 * scale)
+                }
+            }
+            label(text, scale).foregroundStyle(LinearGradient(colors: face, startPoint: .top, endPoint: .bottom))
+        }
     }
 
-    private func ornaments(_ festival: NaiseFestiveTheme) -> some View {
+    private func label(_ text: String, _ scale: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: 32 * scale, weight: .bold))
+            .tracking(-0.9 * scale)
+            .lineLimit(1)
+    }
+
+    private func ornaments(_ festival: NaiseFestiveTheme, _ scale: CGFloat) -> some View {
         let names = festival.titleMotifs
         let colors = festival.colors(isDark: isDark)
-        let sizes: [CGFloat] = festival == .christmas ? [36, 21, 17] : [29, 25, 22]
-        return HStack(alignment: .bottom, spacing: festival == .christmas ? -3 : 2) {
+        let sizes: [CGFloat] = [29 * scale, 25 * scale, 22 * scale]
+        return HStack(alignment: .bottom, spacing: 2) {
             ForEach(names.indices, id: \.self) { index in
                 NaiseSeasonalGlyph(name: names[index])
                     .foregroundStyle(NaiseFestiveTheme.naturalTint(names[index], isDark: isDark)
@@ -4119,13 +4273,7 @@ private struct NaiseHomeTitle: View {
                     .frame(width: sizes[index], height: sizes[index])
             }
         }
-        .fixedSize()
-        .background(alignment: .bottom) {
-            if festival == .christmas {
-                Ellipse().fill(.white).frame(height: 9).padding(.horizontal, -5).offset(y: 4)
-            }
-        }
-        .padding(.bottom, 6)
+        .padding(.bottom, 9 * scale)
     }
 }
 
@@ -4134,15 +4282,22 @@ private struct NaiseSeasonalBackground: View {
     let isDark: Bool
     let animate: Bool
     let gentle: Bool
+    let behindTitle: Bool
+    @State private var breathe = false
 
     var body: some View {
-        let colors = festival.colors(isDark: isDark)
+        let wash = festival.wash
         ZStack {
-            // Retain the existing silver/graphite base under restrained festive accents.
-            RadialGradient(colors: [colors[0].opacity(isDark ? 0.24 : 0.15), .clear],
-                           center: .topTrailing, startRadius: 0, endRadius: 290)
-            RadialGradient(colors: [colors[1].opacity(isDark ? 0.18 : 0.12), .clear],
-                           center: .bottomLeading, startRadius: 0, endRadius: 250)
+            RadialGradient(colors: [NaiseFestiveTheme.color(wash.0).opacity(isDark ? 0.40 : 0.24), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 380)
+                .scaleEffect(breathe ? 1.18 : 1, anchor: .topTrailing)
+                .opacity(breathe ? 1 : 0.78)
+                .animation(animate ? .easeInOut(duration: 4.5).repeatForever(autoreverses: true) : nil, value: breathe)
+            RadialGradient(colors: [NaiseFestiveTheme.color(wash.1).opacity(isDark ? 0.32 : 0.20), .clear],
+                           center: .bottomLeading, startRadius: 0, endRadius: 330)
+                .scaleEffect(breathe ? 1 : 1.18, anchor: .bottomLeading)
+                .opacity(breathe ? 0.78 : 1)
+                .animation(animate ? .easeInOut(duration: 5.5).repeatForever(autoreverses: true) : nil, value: breathe)
             GeometryReader { geometry in
                 if animate {
                     // Display-rate timeline so motion stays fluid; fewer glyphs keep it light.
@@ -4154,9 +4309,18 @@ private struct NaiseSeasonalBackground: View {
                 }
             }
         }
+        .onChange(of: animate, initial: true) { _, active in breathe = active }
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// Dims motifs as they pass behind the Home title so the letters stay easy to read.
+    private func titleFade(_ pose: NaiseFestiveTheme.Pose) -> Double {
+        guard behindTitle else { return 1 }
+        let dx = max(0, pose.x - 0.60) / 0.08
+        let dy = max(0, pose.y - 0.20) / 0.05
+        return min(1, 0.12 + max(dx, dy))
     }
 
     private func particles(in size: CGSize, seconds: Double) -> some View {
@@ -4174,7 +4338,7 @@ private struct NaiseSeasonalBackground: View {
                                      ?? colors[index % colors.count])
                     .scaleEffect(CGFloat(pose.scale))
                     .rotationEffect(.degrees(pose.degrees))
-                    .opacity(strength * pose.opacity)
+                    .opacity((glyph.hasPrefix("art.") ? 0.90 : strength) * pose.opacity * titleFade(pose))
                     .position(x: size.width * CGFloat(pose.x), y: size.height * CGFloat(pose.y))
             }
         }
