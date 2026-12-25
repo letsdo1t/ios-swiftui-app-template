@@ -1,7 +1,7 @@
 import SwiftUI
 import CoreLocation
 
-/// Location is requested only after the user taps Use Current Location.
+/// Location is requested only after the user taps the Location tool or Use current location.
 @MainActor final class NaiseEditorLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var label: String?
     @Published private(set) var error: String?

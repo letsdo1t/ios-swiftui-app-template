@@ -290,8 +290,6 @@ struct NaiseLocalEditorView: View {
     @State private var timeOverlay = NaiseEditorText.stamp(y: 0.71)
     @State private var dateOverlay = NaiseEditorText.stamp(y: 0.76)
     @State private var locationOverlay = NaiseEditorText.stamp(y: 0.81)
-    @State private var timeValue = Date()
-    @State private var dateValue = Date()
     @State private var trim = NaiseEditorTrim()
     @State private var sourceDuration = 0.0
     @State private var showSongLibrary = false
@@ -323,6 +321,9 @@ struct NaiseLocalEditorView: View {
     @State private var dragOrigin: CGPoint?
     @State private var startScale: Double?
     @State private var startRotation: Double?
+    @GestureState private var fingersOnCanvas = false
+    @State private var draggingOverlay = false
+    @State private var overTrash = false
     @FocusState private var editingText: Bool
     @State private var keyboardFrame = CGRect.null
     @State private var unobscuredTextSize = CGSize.zero
@@ -392,16 +393,24 @@ struct NaiseLocalEditorView: View {
             if let label, !busy { locationOverlay.value = label }
         }
         .onChange(of: location.error) { _, message in
-            if let message { errorMessage = message }
+            if message != nil && tool == .location { editLocationName() }
         }
         .sheet(isPresented: $showSongLibrary) { songLibrarySheet }
         .sheet(item: $shareItem) { item in NaiseShareSheet(url: item.url) }
         .alert("Location", isPresented: $showManualLocation) {
             TextField("Enter a place", text: $manualLocation)
-            Button("Add") { locationOverlay.value = manualLocation.trimmingCharacters(in: .whitespacesAndNewlines) }
-            Button("Cancel", role: .cancel) {}
+            Button("Add") {
+                locationOverlay.value = manualLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !locationOverlay.hasText && tool == .location { finishTool() }
+            }
+            if locationOverlay.hasText {
+                Button("Use current location") { requestLocation() }
+            }
+            Button("Cancel", role: .cancel) {
+                if !locationOverlay.hasText && tool == .location { finishTool() }
+            }
         } message: {
-            Text("Only the label you choose is added to the video.")
+            Text(location.error ?? "Only the label you choose is added to the video.")
         }
         // Let the system keyboard cover the full-size text canvas instead of
         // reducing its proposed layout height.
@@ -504,10 +513,27 @@ struct NaiseLocalEditorView: View {
                                    availableHeight: canvasSize.height)
                             .padding(.horizontal, 12)
                             .padding(.bottom, 8)
+                            .opacity(draggingOverlay ? 0 : 1)
+                            .allowsHitTesting(!draggingOverlay)
                     }
                 }
                 .frame(width: canvasSize.width, height: canvasSize.height)
+                if draggingOverlay && !typingOnVideo {
+                    Image(systemName: "trash")
+                        .font(.system(size: 22, weight: .medium))
+                        .frame(width: 60, height: 60)
+                        .background(overTrash ? Color.red : Color.black.opacity(0.6), in: Circle())
+                        .overlay { Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1) }
+                        .scaleEffect(overTrash ? 1.25 : 1)
+                        .position(x: canvasSize.width / 2, y: canvasSize.height - Self.trashInset)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.16), value: draggingOverlay)
+            .animation(.easeOut(duration: 0.16), value: overTrash)
+            .sensoryFeedback(.impact, trigger: overTrash)
             .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
             .onChange(of: space.size, initial: true) { _, size in
                 if !typingOnVideo && size.width > 1 && size.height > 1 {
@@ -535,14 +561,23 @@ struct NaiseLocalEditorView: View {
                 // While editing, hide unrelated tools and output buttons.
                 // Fit short panels to their contents; only long panels scroll.
                 let limit = min(wide ? 110 : 225, max(52, availableHeight - (wide ? 108 : 120)))
-                ViewThatFits(in: .vertical) {
-                    controls.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { controls }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: limit)
+                if tool == .location && location.loading {
+                    ProgressView("Finding location…")
+                        .font(.caption)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.black.opacity(0.65), in: Capsule())
                 }
-                .frame(maxHeight: limit)
-                .frame(maxWidth: wide ? 460 : 560)
+                // Stamps have no panel: they are adjusted with fingers only.
+                if ![NaiseEditorTool.time, .date, .location].contains(tool) {
+                    ViewThatFits(in: .vertical) {
+                        controls.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { controls }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .frame(maxHeight: limit)
+                    }
+                    .frame(maxHeight: limit)
+                    .frame(maxWidth: wide ? 460 : 560)
+                }
                 playbackBar.frame(maxWidth: wide ? 460 : 560)
             }
             if exporting { exportStatus }
@@ -579,17 +614,6 @@ struct NaiseLocalEditorView: View {
             }
             .accessibilityLabel("Text background")
         }
-        HStack(spacing: 8) {
-            Image(systemName: "textformat.size").font(.caption)
-            Slider(value: $overlay.scale, in: 0.025...0.20)
-                .accessibilityLabel("Text size")
-            Button { overlay.alignment = (overlay.alignment + 1) % 3 } label: {
-                Image(systemName: ["text.alignleft", "text.aligncenter", "text.alignright"][overlay.alignment])
-                    .frame(width: 40, height: 32)
-            }
-            .accessibilityLabel("Text alignment")
-        }
-        .padding(.horizontal, 5)
         }
         .padding(5)
         .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 15))
@@ -804,8 +828,15 @@ struct NaiseLocalEditorView: View {
             // Clip only the on-screen input to the visible upper portion while
             // typing. Do not move the normalized text used for video export.
             let visibleTextBottom = typingOnVideo && !keyboardFrame.isNull
-                ? max(0, min(height, keyboardFrame.minY - videoTop - 92))
+                ? max(0, min(height, keyboardFrame.minY - videoTop - 58))
                 : height
+            let margin = typingMargin(size: size, visibleBottom: visibleTextBottom)
+            let yRange: ClosedRange<Double> = typingOnVideo && visibleTextBottom < height
+                ? Double(margin / height)...Double(max(margin, visibleTextBottom - margin) / height)
+                : 0.05...0.95
+            let canvas = geo.frame(in: .global)
+            let trash = CGPoint(x: canvas.midX, y: canvas.maxY - Self.trashInset)
+            let canAdjust = overlayBinding(for: tool)?.wrappedValue.hasText == true
             ZStack {
                 Color.black
                 ZStack {
@@ -816,7 +847,7 @@ struct NaiseLocalEditorView: View {
                     if !typingOnVideo {
                         ForEach([NaiseEditorTool.text, .time, .date, .location]) { item in
                             if let binding = overlayBinding(for: item), binding.wrappedValue.hasText {
-                                overlayHandle(item, binding: binding, size: size)
+                                overlayHandle(item, binding: binding, size: size, trash: trash)
                             }
                         }
                     }
@@ -835,7 +866,24 @@ struct NaiseLocalEditorView: View {
                                 if !overlay.hasText && !busy { beginTyping() }
                             }
                     }
-                }.frame(width: width, height: height).clipped()
+                }
+                .frame(width: width, height: height)
+                .clipped()
+                .contentShape(Rectangle())
+                // The selected overlay follows fingers anywhere on the video, so small
+                // text can still be pinched. While typing, the gesture must run
+                // alongside the text field's own touch handling.
+                .gesture(overlayGesture(for: tool, size: size, yRange: yRange, trash: trash),
+                         including: canAdjust && !typingOnVideo ? .all : .subviews)
+                .simultaneousGesture(overlayGesture(for: tool, size: size, yRange: yRange, trash: trash),
+                                     including: canAdjust && typingOnVideo ? .all : .subviews)
+                .onChange(of: fingersOnCanvas) { _, active in
+                    // Also runs when the system cancels a gesture and onEnded is skipped.
+                    if !active {
+                        dragOrigin = nil; startScale = nil; startRotation = nil
+                        draggingOverlay = false; overTrash = false
+                    }
+                }
                 if !ready { ProgressView().tint(.white) }
                 if showPlaybackControls && !typingOnVideo {
                     playbackBar
@@ -846,32 +894,75 @@ struct NaiseLocalEditorView: View {
         }
     }
 
-    private func overlayHandle(_ item: NaiseEditorTool, binding: Binding<NaiseEditorText>, size: CGSize) -> some View {
+    private static let trashInset: CGFloat = 80
+
+    private func overlayGesture(for item: NaiseEditorTool, size: CGSize,
+                                yRange: ClosedRange<Double>, trash: CGPoint) -> some Gesture {
+        func isOverTrash(_ point: CGPoint) -> Bool {
+            !typingOnVideo && hypot(point.x - trash.x, point.y - trash.y) < 55
+        }
+        let drag = DragGesture(minimumDistance: 6, coordinateSpace: .global).onChanged { change in
+            guard !busy, let binding = overlayBinding(for: item) else { return }
+            if dragOrigin == nil {
+                // Start from where the text is shown, which the keyboard may have raised.
+                let shownY = min(yRange.upperBound, max(yRange.lowerBound, binding.wrappedValue.y))
+                dragOrigin = CGPoint(x: CGFloat(binding.wrappedValue.x), y: CGFloat(shownY))
+            }
+            guard let origin = dragOrigin else { return }
+            binding.wrappedValue.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / size.width)))
+            binding.wrappedValue.y = min(yRange.upperBound, max(yRange.lowerBound,
+                Double(origin.y + change.translation.height / size.height)))
+            draggingOverlay = true
+            overTrash = isOverTrash(change.location)
+        }.onEnded { change in
+            defer { draggingOverlay = false; overTrash = false; dragOrigin = nil }
+            guard !busy, isOverTrash(change.location), let binding = overlayBinding(for: item) else { return }
+            // Drop on the trash to remove; style and position return to their defaults.
+            switch item {
+            case .text: binding.wrappedValue = NaiseEditorText()
+            case .time: binding.wrappedValue = .stamp(y: 0.71)
+            case .date: binding.wrappedValue = .stamp(y: 0.76)
+            default: binding.wrappedValue = .stamp(y: 0.81)
+            }
+            if tool == item { finishTool() }
+        }
+        let pinch = MagnificationGesture().onChanged { factor in
+            guard !busy, let binding = overlayBinding(for: item) else { return }
+            if startScale == nil { startScale = binding.wrappedValue.scale }
+            binding.wrappedValue.scale = min(0.20, max(0.025, (startScale ?? binding.wrappedValue.scale) * Double(factor)))
+        }
+        let twist = RotationGesture().onChanged { angle in
+            guard !busy, let binding = overlayBinding(for: item) else { return }
+            if startRotation == nil { startRotation = binding.wrappedValue.radians }
+            binding.wrappedValue.radians = (startRotation ?? binding.wrappedValue.radians) + angle.radians
+        }
+        return drag.simultaneously(with: pinch.simultaneously(with: twist))
+            .updating($fingersOnCanvas) { _, active, _ in active = true }
+    }
+
+    private func typingMargin(size: CGSize, visibleBottom: CGFloat) -> CGFloat {
+        let pointSize = max(CGFloat(8), min(size.width, size.height) * CGFloat(overlay.scale))
+        let room = min(size.height, max(0, visibleBottom))
+        return min(room / 2, max(24, pointSize * 1.6))
+    }
+
+    private func overlayHandle(_ item: NaiseEditorTool, binding: Binding<NaiseEditorText>, size: CGSize, trash: CGPoint) -> some View {
         let value = binding.wrappedValue
         let bounds = value.layout(size: size).backgroundRect
+        // The canvas gesture already moves the selected overlay.
+        let mask: GestureMask = item == tool ? .subviews : .all
+        // Give the main text enough room for two fingers; stamps sit close together.
+        let minimum = item == .text ? CGSize(width: 120, height: 90) : CGSize(width: 44, height: 44)
         return Color.clear
-            .frame(width: max(44, bounds.width), height: max(44, bounds.height))
+            .frame(width: max(minimum.width, bounds.width), height: max(minimum.height, bounds.height))
             .contentShape(Rectangle())
             .rotationEffect(.radians(value.radians))
-            .gesture(DragGesture(coordinateSpace: .global).onChanged { change in
-                if dragOrigin == nil { dragOrigin = CGPoint(x: CGFloat(binding.wrappedValue.x), y: CGFloat(binding.wrappedValue.y)) }
-                guard let origin = dragOrigin else { return }
-                binding.wrappedValue.x = min(0.95, max(0.05, Double(origin.x + change.translation.width / size.width)))
-                binding.wrappedValue.y = min(0.95, max(0.05, Double(origin.y + change.translation.height / size.height)))
-            }.onEnded { _ in dragOrigin = nil })
-            .simultaneousGesture(MagnificationGesture().onChanged { factor in
-                if startScale == nil { startScale = binding.wrappedValue.scale }
-                binding.wrappedValue.scale = min(0.20, max(0.025, (startScale ?? binding.wrappedValue.scale) * Double(factor)))
-            }.onEnded { _ in startScale = nil })
-            .simultaneousGesture(RotationGesture().onChanged { angle in
-                if startRotation == nil { startRotation = binding.wrappedValue.radians }
-                binding.wrappedValue.radians = (startRotation ?? binding.wrappedValue.radians) + angle.radians
-            }.onEnded { _ in startRotation = nil })
-            .onTapGesture { openTool(item) }
+            .gesture(overlayGesture(for: item, size: size, yRange: 0.05...0.95, trash: trash), including: mask)
+            .onTapGesture { tapOverlay(item) }
             .accessibilityLabel(value.value)
-            .accessibilityHint("Tap to edit; drag, pinch or rotate")
+            .accessibilityHint(item == .text ? "Tap to edit; drag, pinch or rotate" : "Tap to select, tap again to change color; drag, pinch or rotate")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { openTool(item) }
+            .accessibilityAction { tapOverlay(item) }
             .position(x: size.width * CGFloat(value.x), y: size.height * CGFloat(value.y))
     }
 
@@ -909,13 +1000,12 @@ struct NaiseLocalEditorView: View {
     }
 
     private func canvasTextField(size: CGSize, visibleBottom: CGFloat) -> some View {
-        // Slightly magnify tiny type while the keyboard is visible for legibility.
-        // Actual size and normalized position remain unchanged for the raster/export.
-        let pointSize = max(CGFloat(14), min(size.width, size.height) * CGFloat(overlay.scale))
+        // Same minimum as the export renderer, so resizing is always visible.
+        let pointSize = max(CGFloat(8), min(size.width, size.height) * CGFloat(overlay.scale))
         let alignment: TextAlignment = overlay.alignment == 0 ? .leading : overlay.alignment == 2 ? .trailing : .center
         let naturalY = size.height * CGFloat(overlay.y)
         let room = min(size.height, max(0, visibleBottom))
-        let margin = min(room / 2, max(24, pointSize * 1.6))
+        let margin = typingMargin(size: size, visibleBottom: visibleBottom)
         let liveY = typingOnVideo && room < size.height
             ? max(margin, min(naturalY, room - margin))
             : naturalY
@@ -941,6 +1031,21 @@ struct NaiseLocalEditorView: View {
             .accessibilityLabel("Type text on video")
     }
 
+    private func tapOverlay(_ item: NaiseEditorTool) {
+        guard !busy else { return }
+        guard item != .text, let binding = overlayBinding(for: item) else { openTool(item); return }
+        if tool == item {
+            let colors = NaiseEditorColor.allCases
+            let index = colors.firstIndex(of: binding.wrappedValue.color) ?? 0
+            binding.wrappedValue.color = colors[(index + 1) % colors.count]
+        } else {
+            // Select without refreshing the stamped time or date.
+            editingText = false
+            dragOrigin = nil; startScale = nil; startRotation = nil
+            tool = item
+        }
+    }
+
     private func openTool(_ item: NaiseEditorTool) {
         guard !busy else { return }
         editingText = false
@@ -952,10 +1057,24 @@ struct NaiseLocalEditorView: View {
             timeOverlay.value = Date().formatted(date: .omitted, time: .shortened)
         } else if item == .date {
             dateOverlay.value = Date().formatted(date: .abbreviated, time: .omitted)
+        } else if item == .location {
+            // First tap adds the current place; a later tap edits its name.
+            if locationOverlay.hasText { editLocationName() } else { requestLocation() }
         } else if item == .music && mix.songURL == nil {
             player.pause()
             showSongLibrary = true
         }
+    }
+
+    private func requestLocation() {
+        location.request()
+        // An immediate repeat of the same error does not trigger onChange.
+        if location.error != nil { editLocationName() }
+    }
+
+    private func editLocationName() {
+        manualLocation = locationOverlay.value
+        showManualLocation = true
     }
 
     private var toolbar: some View {
@@ -1009,11 +1128,6 @@ struct NaiseLocalEditorView: View {
                         }.buttonStyle(.plain).accessibilityLabel(color.rawValue)
                     }
                 }
-                HStack { Image(systemName: "arrow.left.and.right"); Slider(value: $overlay.x, in: 0.05...0.95) }
-                HStack {
-                    Image(systemName: "textformat.size").foregroundStyle(.secondary)
-                    Slider(value: $overlay.scale, in: 0.025...0.20)
-                }
             case .preview:
                 EmptyView()
             case .music:
@@ -1049,24 +1163,11 @@ struct NaiseLocalEditorView: View {
             case .cut:
                 trimControls
             case .time:
-                stampStyle($timeOverlay)
+                EmptyView()
             case .date:
-                stampStyle($dateOverlay)
+                EmptyView()
             case .location:
-                HStack {
-                    Button("Enter Manually") {
-                        manualLocation = locationOverlay.value
-                        showManualLocation = true
-                    }
-                    Spacer()
-                    Button("Current Location") { location.request() }
-                        .disabled(location.loading)
-                }
-                if location.loading { ProgressView("Finding location…").font(.caption) }
-                if locationOverlay.hasText {
-                    Text(locationOverlay.value).font(.caption).lineLimit(2)
-                }
-                stampStyle($locationOverlay)
+                EmptyView()
             }
         }
         .padding(10)
@@ -1109,36 +1210,6 @@ struct NaiseLocalEditorView: View {
                     .font(.caption)
             } else {
                 Text("Video is too short to trim or is still loading.").font(.caption)
-            }
-        }
-    }
-
-    private func stampStyle(_ stamp: Binding<NaiseEditorText>) -> some View {
-        VStack(spacing: 6) {
-            if stamp.wrappedValue.hasText {
-                HStack { Image(systemName: "arrow.left.and.right"); Slider(value: stamp.x, in: 0.05...0.95) }
-                HStack(spacing: 8) {
-                    Image(systemName: "textformat.size")
-                    Slider(value: stamp.scale, in: 0.025...0.20)
-                    Menu {
-                        ForEach(NaiseEditorColor.allCases, id: \.self) { color in
-                            Button(color.rawValue.capitalized) { stamp.wrappedValue.color = color }
-                        }
-                    } label: {
-                        Circle().fill(Color(uiColor: stamp.wrappedValue.color.uiColor))
-                            .frame(width: 23, height: 23)
-                            .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
-                    }
-                    .accessibilityLabel("Overlay color")
-                    Button { stamp.wrappedValue.background.toggle() } label: {
-                        Image(systemName: stamp.wrappedValue.background ? "square.fill" : "square")
-                    }.accessibilityLabel("Overlay background")
-                    Button(role: .destructive) { stamp.wrappedValue.value = "" } label: {
-                        Image(systemName: "trash")
-                    }.accessibilityLabel("Remove overlay")
-                }
-                Text("Drag, pinch or rotate the selected overlay on the video.")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

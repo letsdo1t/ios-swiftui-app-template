@@ -41,7 +41,7 @@ targets:
         CFBundleDisplayName: "Naise+"
         NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
-        NSLocationWhenInUseUsageDescription: "NAISE+ uses your location only when you choose Current Location to add a place label to your video."
+        NSLocationWhenInUseUsageDescription: "NAISE+ uses your location only when you tap Location to add a place label to your video."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -57,7 +57,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "Naise+"
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "NAISE+ uses your location only when you choose Current Location to add a place label to your video."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "NAISE+ uses your location only when you tap Location to add a place label to your video."
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
 
