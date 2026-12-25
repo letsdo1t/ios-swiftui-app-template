@@ -62,6 +62,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [awimjajoic41yin6]
+          # Lets Facebook link back to this app, as Meta's iOS setup asks.
+          - CFBundleTypeRole: Editor
+            CFBundleURLSchemes: [fb1179527731486793]
         CFBundleDisplayName: "Naise+"
         NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
