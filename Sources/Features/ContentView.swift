@@ -983,7 +983,6 @@ struct ContentView: View {
     @State private var activeJobToken = ""
     @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
     @AppStorage("naiseSeasonalBackground") private var seasonalBackgroundMode = "auto"
-    @State private var seasonalDate = Date()
     @State private var showVideoPicker = false
     @State private var importingVideo = false
     @State private var cancellingExport = false
@@ -1058,7 +1057,7 @@ struct ContentView: View {
     private var inactiveFill: Color { theme.inactiveFill }
     private var metalGradient: LinearGradient { theme.metalGradient }
 
-    var body: some View {
+    private var pageScrollContent: some View {
         GeometryReader { geo in
             ScrollView {
                 Group {
@@ -1077,6 +1076,10 @@ struct ContentView: View {
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
         }
+    }
+
+    private var lifecycleContent: some View {
+        pageScrollContent
         .onAppear { replayReveal() }
         .onChange(of: page) { replayReveal() }
         .onChange(of: platformShareAvailable, initial: true) { _, available in
@@ -1086,11 +1089,7 @@ struct ContentView: View {
             guard !showFullscreen else { return }
             NaiseOrientation.lock(landscape: landscape)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            seasonalDate = Date()
-        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { seasonalDate = Date() }
             if phase == .background && processing {
                 NaiseProcessingGrace.shared.begin()
             } else if phase == .active {
@@ -1143,6 +1142,10 @@ struct ContentView: View {
                 terminalLighting = nil
             } catch { }
         }
+    }
+
+    var body: some View {
+        lifecycleContent
         .foregroundStyle(ink)
         .tint(accent)
         .sheet(isPresented: $showVideoPicker) {
@@ -1205,24 +1208,17 @@ struct ContentView: View {
     }
 
     // MARK: Background: Silver (light) / Graphite (dark) liquid glass
-    private var selectedSeason: NaiseFestiveTheme? {
-        switch seasonalBackgroundMode {
-        case "off": return nil
-        case "auto": return NaiseFestiveTheme.automatic(on: seasonalDate)
-        default: return NaiseFestiveTheme(rawValue: seasonalBackgroundMode)
-        }
+    private var seasonalMotionAllowed: Bool {
+        !processing && !importingVideo && !isSavingToPhotos && !clearingCache &&
+            !directShareInProgress && page != 2 && !settings
     }
 
     private var appBackground: some View {
         ZStack {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [theme.backgroundSheen, .clear], center: .top, startRadius: 0, endRadius: 360)
-            if let festival = selectedSeason {
-                NaiseSeasonalBackground(festival: festival, isDark: dark,
-                    animate: scenePhase == .active && !reduceMotion && !processing &&
-                        !importingVideo && !isSavingToPhotos && !clearingCache &&
-                        !directShareInProgress && page != 2 && !settings)
-            }
+            NaiseSeasonalLayer(mode: seasonalBackgroundMode, isDark: dark,
+                               permitsMotion: seasonalMotionAllowed)
         }
     }
 
@@ -4108,6 +4104,43 @@ private struct NaiseSeasonalGlyph: View {
             }
         }
         .frame(width: 28, height: 28)
+    }
+}
+
+/// Owns calendar refresh and motion gating independently of ContentView's
+/// presentation/lifecycle modifier chain, keeping SwiftUI type inference small.
+private struct NaiseSeasonalLayer: View {
+    let mode: String
+    let isDark: Bool
+    let permitsMotion: Bool
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var now = Date()
+
+    private var festival: NaiseFestiveTheme? {
+        switch mode {
+        case "off": return nil
+        case "auto": return NaiseFestiveTheme.automatic(on: now)
+        default: return NaiseFestiveTheme(rawValue: mode)
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if let festival {
+                NaiseSeasonalBackground(festival: festival, isDark: isDark,
+                    animate: phase == .active && !reduceMotion && permitsMotion)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            now = Date()
+        }
+        .onChange(of: phase) { _, newPhase in
+            if newPhase == .active { now = Date() }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
