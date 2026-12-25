@@ -41,5 +41,24 @@ enum NaiseShareReturn {
         let link = "\(url.scheme ?? "?")://\(url.host ?? "")"
         return "Returned by \(link), fields: \(items.isEmpty ? "none" : items.map(\.name).joined(separator: ", "))"
             + (status.isEmpty ? "" : ". " + status.joined(separator: ", "))
+            + items.compactMap { facebookDetails($0) }.map { "\n\($0)" }.joined()
+    }
+
+    /// Facebook answers with JSON in bridge_args and method_args. Its own SDK reads the reason from
+    /// "error" (domain, code, user_info). Everything else is listed by name only.
+    nonisolated private static func facebookDetails(_ item: URLQueryItem) -> String? {
+        guard ["bridge_args", "method_args", "method_results"].contains(item.name),
+              let data = item.value?.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        var text = "\(item.name): \(json.isEmpty ? "empty" : json.keys.sorted().joined(separator: ", "))"
+        guard let raw = json["error"] else { return text }
+        guard let error = raw as? [String: Any] else { return text + "\nFacebook error: \("\(raw)".prefix(200))" }
+        text += "\nFacebook error: domain \(error["domain"] ?? "?"), code \(error["code"] ?? "?")"
+        for (key, value) in (error["user_info"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
+            let name = key.lowercased()
+            let readable = ["error", "reason", "message", "description"].contains { name.contains($0) }
+            text += "\n  \(key)" + (readable && !name.contains("token") ? ": \("\(value)".prefix(200))" : "")
+        }
+        return text
     }
 }

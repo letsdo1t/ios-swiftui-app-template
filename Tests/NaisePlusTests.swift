@@ -150,6 +150,22 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertFalse(text.contains("secret"))
     }
 
+    func testFacebookBridgeErrorIsReadable() throws {
+        var link = URLComponents()
+        link.scheme = "fb1179527731486793"
+        link.host = "bridge"
+        link.queryItems = [
+            URLQueryItem(name: "bridge_args", value: #"{"action_id":"private-id","error":{"domain":"com.facebook","code":102,"user_info":{"error_reason":"not allowed","access_token":"secret"}}}"#),
+            URLQueryItem(name: "method_args", value: "{}")
+        ]
+        let text = NaiseShareReturn.summary(of: try XCTUnwrap(link.url))
+        XCTAssertTrue(text.contains("code 102"))
+        XCTAssertTrue(text.contains("not allowed"))
+        XCTAssertTrue(text.contains("method_args: empty"))
+        XCTAssertFalse(text.contains("private-id"))
+        XCTAssertFalse(text.contains("secret"))
+    }
+
     func testOnlyAnImmediateFacebookReturnIsARefusal() {
         let start = Date()
         XCTAssertTrue(NaiseShareReturn.isRefusal(openedAt: start, now: start.addingTimeInterval(3)))
