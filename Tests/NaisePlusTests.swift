@@ -589,4 +589,74 @@ final class NaisePlusTests: XCTestCase {
         XCTAssertEqual(results.localURLs, Set([original.url, second.url]))
     }
 
+    func testLocationIsBlankedWithoutChangingTheRestOfTheVideo() throws {
+        func number(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: value >> (24 - 8 * $0)) } }
+        func atom(_ type: [UInt8], _ body: [UInt8]) -> [UInt8] { number(body.count + 8) + type + body }
+        func text(_ value: String) -> [UInt8] { Array(value.utf8) }
+        func item(_ index: Int, _ value: String) -> [UInt8] {
+            atom(number(index), atom(text("data"), number(1) + number(0) + text(value)))
+        }
+        let keys = atom(text("keys"), number(0) + number(2)
+            + atom(text("mdta"), text("com.apple.quicktime.make"))
+            + atom(text("mdta"), text("com.apple.quicktime.location.ISO6709")))
+        let place = "+03.1390+101.6869/"
+        let meta = atom(text("meta"), atom(text("hdlr"), number(0)) + keys + atom(text("ilst"), item(1, "Apple") + item(2, place)))
+        let oldPlace = atom([0xA9] + text("xyz"), [0, 18, 0x15, 0xC7] + text(place))
+        let picture = atom(text("mdat"), text("picture " + place))
+        let original = atom(text("ftyp"), text("qt  ")) + picture + atom(text("moov"), meta + atom(text("udta"), oldPlace))
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("naise-location-\(UUID().uuidString).mov")
+        try Data(original).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(try NaiseLocationMetadata.remove(from: url), 2)
+
+        let cleaned = [UInt8](try Data(contentsOf: url))
+        XCTAssertEqual(cleaned.count, original.count)
+        let untouched = 12 + picture.count
+        XCTAssertEqual(Array(cleaned.prefix(untouched)), Array(original.prefix(untouched)))
+        let moov = Data(cleaned.dropFirst(untouched))
+        XCTAssertNil(moov.range(of: Data(place.utf8)))
+        XCTAssertNotNil(moov.range(of: Data("Apple".utf8)))
+        XCTAssertEqual(try NaiseLocationMetadata.remove(from: url), 0)
+    }
+
+    func testDamagedVideoIsLeftAlone() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("naise-location-\(UUID().uuidString).mov")
+        let broken = Data([0, 0, 0, 40]) + Data("moov".utf8) + Data([0, 0, 0, 200]) + Data("udta".utf8) + Data(count: 4)
+        try broken.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(try NaiseLocationMetadata.remove(from: url), 0)
+        XCTAssertEqual(try Data(contentsOf: url), broken)
+    }
+
+    func testPrivacyManifestIsInsideTheApp() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let manifest = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: Any])
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+    }
+
+    func testIntroLineSweepsThenRestsPastMalaysia() {
+        XCTAssertEqual(NaiseIntroMotion.line(at: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(NaiseIntroMotion.line(at: 5.4), 1, accuracy: 0.0001)
+        var previous = NaiseIntroMotion.line(at: 0)
+        for frame in 1...720 {
+            let next = NaiseIntroMotion.line(at: Double(frame) / 60)
+            XCTAssertTrue((0...1).contains(next))
+            XCTAssertLessThan(abs(next - previous), 0.05, "The line jumped at frame \(frame)")
+            previous = next
+        }
+        XCTAssertEqual(NaiseIntroMotion.line(at: NaiseIntroMotion.end), 0.87, accuracy: 0.03)
+    }
+
+    func testIntroFilmIsInsideTheAppAndSilent() async throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "NaiseIntroGlass", withExtension: "mp4"))
+        let film = AVURLAsset(url: url)
+        let length = try await film.load(.duration).seconds
+        XCTAssertGreaterThan(length, NaiseIntroMotion.filmEnd)
+        let sound = try await film.loadTracks(withMediaType: .audio)
+        XCTAssertTrue(sound.isEmpty)
+        for name in ["NaiseIntroBefore", "NaiseIntroAfter", "NaiseIntroLogo"] {
+            XCTAssertNotNil(UIImage(named: name), name)
+        }
+    }
 }

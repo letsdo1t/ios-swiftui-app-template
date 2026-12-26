@@ -379,6 +379,12 @@ struct NaiseLocalEditorView: View {
             NaiseOrientation.lock(landscape: source.width > source.height)
         }
         .task {
+            // The page behind is portrait, and iOS can refuse a turn while this screen is
+            // still opening. Asking again does nothing if it already turned.
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { NaiseOrientation.lock(landscape: source.width > source.height) }
+        }
+        .task {
             if request.tool == .music && mix.songURL == nil {
                 try? await Task.sleep(for: .milliseconds(350))
                 if !Task.isCancelled && tool == .music && mix.songURL == nil { showSongLibrary = true }

@@ -705,6 +705,8 @@ private enum NaiseAPI {
     }
 
     static func upload(video: URL, uploadID: String, resolution: String, fps: Int, hdrMode: String, vividMode: String, denoiseMode: String, sharpenMode: String, platform: String, base: String, token: String, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String {
+        // The server never needs the place saved by the camera. An unusual file still uploads.
+        _ = try? NaiseLocationMetadata.remove(from: video)
         let attributes = try FileManager.default.attributesOfItem(atPath: video.path)
         guard let size = attributes[.size] as? NSNumber,
               size.int64Value > 0,
@@ -979,13 +981,6 @@ struct ContentView: View {
     @State private var sparklePulse = false
     @State private var revealedPage = -1
 
-    // Use the imported video's displayed orientation, not the phone position
-    // or the manually selected preview ratio. Home remains portrait.
-    private var pageLandscape: Bool {
-        page == 1 && inputURL != nil &&
-        clip.height > 0 && clip.width > clip.height
-    }
-
     private var revealed: Bool { revealedPage == page }
     private func replayReveal() {
         Task { @MainActor in
@@ -1031,14 +1026,15 @@ struct ContentView: View {
 
     private var lifecycleContent: some View {
         pageScrollContent
-        .onAppear { replayReveal() }
+        .onAppear {
+            replayReveal()
+            // Home and Enhance stay portrait for every video. Only the finished preview,
+            // which sets its own orientation, turns for a landscape result.
+            if editorRequest == nil { NaiseOrientation.lock(landscape: false) }
+        }
         .onChange(of: page) { replayReveal() }
         .onChange(of: automaticPreviewAvailable, initial: true) { _, available in
             if available { presentCompletedPreview() }
-        }
-        .onChange(of: pageLandscape, initial: true) { _, landscape in
-            guard editorRequest == nil else { return }
-            NaiseOrientation.lock(landscape: landscape)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -1056,7 +1052,7 @@ struct ContentView: View {
                 lastBackgroundedAt = nil
             }
             guard phase == .active, editorRequest == nil else { return }
-            NaiseOrientation.lock(landscape: pageLandscape)
+            NaiseOrientation.lock(landscape: false)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             navigationBar
@@ -1126,7 +1122,7 @@ struct ContentView: View {
                 }
         }
         .fullScreenCover(item: $editorRequest, onDismiss: {
-            NaiseOrientation.lock(landscape: pageLandscape)
+            NaiseOrientation.lock(landscape: false)
         }) { request in
             NaiseLocalEditorView(
                 request: request, outputs: $outputs, platform: resultPlatform,

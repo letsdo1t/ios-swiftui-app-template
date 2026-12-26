@@ -29,7 +29,8 @@ struct NaisePlusApp: App {
   @UIApplicationDelegateAdaptor(NaiseAppDelegate.self) private var appDelegate
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
-  @AppStorage("naiseOnboardingCompletedV1") private var onboardingCompleted = false
+  /// V2: the before/after intro. People who finished the older one see this once.
+  @AppStorage("naiseOnboardingCompletedV2") private var onboardingCompleted = false
   @State private var showLaunchWelcome = true
 
   var body: some Scene {
@@ -50,7 +51,7 @@ struct NaisePlusApp: App {
             showLaunchWelcome = true
           }
         } else {
-          NaiseOnboardingView {
+          NaiseIntroView {
             showLaunchWelcome = false
             onboardingCompleted = true
           }
