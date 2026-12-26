@@ -2022,16 +2022,6 @@ struct ContentView: View {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
         }
         .interactiveDismissDisabled(clearingCache)
-        .overlay(alignment: .bottom) {
-            if let info = cacheToast {
-                NaiseCacheToast(info: info) {
-                    withAnimation(.easeOut(duration: 0.25)) { cacheToast = nil }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 20)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
     }
 
     private var settingsHeader: some View {
@@ -2147,14 +2137,13 @@ struct ContentView: View {
             } message: {
                 Text("All temporary imports, downloads, edits and the current video preview will be discarded. Save any results you want to keep to Photos first. Photos, saved songs, app settings and active server jobs are not deleted.")
             }
-            if let cacheStatus {
-                settingsDivider
-                Text(cacheStatus)
-                    .font(.caption)
-                    .foregroundStyle(theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+        }
+        .overlay {
+            if let info = cacheToast {
+                NaiseCacheToast(info: info) {
+                    withAnimation(.easeOut(duration: 0.25)) { cacheToast = nil }
+                }
+                .transition(.opacity)
             }
         }
     }
@@ -4298,56 +4287,39 @@ struct NaiseCacheToast: View {
     var onDone: () -> Void
 
     @State private var checked = false
-    @State private var bar: CGFloat = 1
 
     private let green = Color(red: 0.12, green: 0.78, blue: 0.56)
 
-    private var subtitle: String {
-        info.bytes > 0 ? info.sizeLabel + " dikosongkan" : "Dibersihkan sebentar tadi"
+    private var title: String {
+        info.bytes > 0 ? "Cache dibersihkan · " + info.sizeLabel : "Cache dibersihkan"
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(.white.opacity(0.18)).frame(width: 30, height: 30)
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .scaleEffect(checked ? 1 : 0.2)
-                        .opacity(checked ? 1 : 0)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cache dibersihkan").font(.system(size: 15, weight: .semibold))
-                    Text(subtitle).font(.system(size: 12.5)).opacity(0.85)
-                }
-                Spacer(minLength: 0)
+        HStack(spacing: 11) {
+            ZStack {
+                Circle().fill(.white.opacity(0.22)).frame(width: 28, height: 28)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .scaleEffect(checked ? 1 : 0.2)
+                    .opacity(checked ? 1 : 0)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 15)
-            .padding(.vertical, 13)
-
-            GeometryReader { geo in
-                Capsule().fill(.white.opacity(0.9))
-                    .frame(width: max(0, geo.size.width * bar), height: 3)
-            }
-            .frame(height: 3)
-            .padding(.horizontal, 15)
-            .padding(.bottom, 10)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(LinearGradient(colors: [green, green.opacity(0.85)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.12))
-        )
-        .shadow(color: green.opacity(0.40), radius: 14, y: 6)
         .task {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { checked = true }
-            withAnimation(.linear(duration: 2.4)) { bar = 0 }
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             onDone()
         }
