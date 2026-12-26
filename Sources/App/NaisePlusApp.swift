@@ -29,10 +29,11 @@ struct NaisePlusApp: App {
   @UIApplicationDelegateAdaptor(NaiseAppDelegate.self) private var appDelegate
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
-  // The full intro plays on every cold launch (install, Force Close, restart, after
-  // clearing). `showLaunchWelcome` is view state, so a plain return from the
-  // background — when the app is still running — does not replay it.
-  @State private var showLaunchWelcome = true
+  // The full intro plays once, the first time the app runs after it is installed.
+  // The flag is stored on the device, so Force Close and a phone restart open
+  // straight into the app; only a reinstall (or Replay Intro in Settings) shows it again.
+  @AppStorage("naiseIntroSeenV1") private var introSeen = false
+  @State private var showLaunchWelcome = !UserDefaults.standard.bool(forKey: "naiseIntroSeenV1")
 
   var body: some Scene {
     WindowGroup {
@@ -41,13 +42,13 @@ struct NaisePlusApp: App {
           .allowsHitTesting(!showLaunchWelcome)
           .accessibilityHidden(showLaunchWelcome)
         if showLaunchWelcome {
-          NaiseIntroView { withAnimation(.easeOut(duration: 0.22)) { showLaunchWelcome = false } }
-            .zIndex(1)
-            .transition(.opacity)
+          NaiseIntroView {
+            introSeen = true
+            withAnimation(.easeOut(duration: 0.22)) { showLaunchWelcome = false }
+          }
+          .zIndex(1)
+          .transition(.opacity)
         }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .naiseReplayWelcome)) { _ in
-        showLaunchWelcome = true
       }
       .onOpenURL { NaiseShareReturn.handle($0) }
       .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in

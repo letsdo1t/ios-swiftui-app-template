@@ -983,7 +983,7 @@ struct ContentView: View {
     @State private var stage = "Ready"
     @State private var failure: String?
     @State private var settings = false
-    @State private var showCacheWelcome = false
+    @State private var cacheToast: NaiseCacheToastInfo?
     @State private var showIntroAgain = false
     @State private var lastBackgroundedAt: Date?
     @State private var showPremium = false
@@ -1063,13 +1063,6 @@ struct ContentView: View {
                 if processing { NaiseProcessingGrace.shared.begin() }
             } else if phase == .active {
                 NaiseProcessingGrace.shared.end()
-                if let left = lastBackgroundedAt,
-                   Date().timeIntervalSince(left) >= 30 * 60,
-                   page == 0, !processing, !importingVideo, !clearingCache,
-                   !settings, !showPremium, !showVideoPicker, !isSavingToPhotos,
-                   !directShareInProgress, editorRequest == nil, failure == nil {
-                    NotificationCenter.default.post(name: .naiseReplayWelcome, object: nil)
-                }
                 lastBackgroundedAt = nil
             }
             guard phase == .active, editorRequest == nil else { return }
@@ -1138,9 +1131,6 @@ struct ContentView: View {
         }
         .sheet(isPresented: $settings) {
             serverSettings
-                .fullScreenCover(isPresented: $showCacheWelcome) {
-                    NaiseLaunchWelcome { showCacheWelcome = false }
-                }
                 .fullScreenCover(isPresented: $showIntroAgain) {
                     NaiseIntroView { showIntroAgain = false }
                 }
@@ -1860,7 +1850,7 @@ struct ContentView: View {
     private var resultPresentationAvailable: Bool {
         outputs.selected != nil && NaiseSocialPolicy.platforms.contains(resultPlatform) &&
         scenePhase == .active && !processing && !importingVideo && !settings && !clearingCache &&
-        !isSavingToPhotos && !showVideoPicker && !showPremium && !showCacheWelcome &&
+        !isSavingToPhotos && !showVideoPicker && !showPremium &&
         !confirmingClearCache && editorRequest == nil && !directShareInProgress &&
         failure == nil && !showInfo
     }
@@ -2032,6 +2022,16 @@ struct ContentView: View {
             LinearGradient(colors: [theme.backgroundTop, theme.backgroundBottom], startPoint: .top, endPoint: .bottom)
         }
         .interactiveDismissDisabled(clearingCache)
+        .overlay(alignment: .bottom) {
+            if let info = cacheToast {
+                NaiseCacheToast(info: info) {
+                    withAnimation(.easeOut(duration: 0.25)) { cacheToast = nil }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 
     private var settingsHeader: some View {
@@ -2236,12 +2236,7 @@ struct ContentView: View {
         guard canClearTemporaryCache else { return }
         clearingCache = true
         cacheStatus = "Clearing device cache…"
-        defer {
-            clearingCache = false
-            // A completed Clear Cache replays the short welcome, without
-            // deleting intentionally saved songs, settings or onboarding state.
-            if settings { showCacheWelcome = true }
-        }
+        defer { clearingCache = false }
 
         // Release the current preview and reset only the in-memory media session
         // before deleting its files. User-confirmed unsaved results are discarded.
@@ -2263,6 +2258,9 @@ struct ContentView: View {
         }.value
         let localMessage = local.message
         cacheStatus = localMessage
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+            cacheToast = NaiseCacheToastInfo(bytes: local.bytes)
+        }
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = serverToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, !token.isEmpty else {
@@ -4283,6 +4281,75 @@ private struct NaiseSeasonalBackground: View {
                     .opacity((glyph.hasPrefix("art.") ? 0.90 : strength) * pose.opacity * titleFade(pose))
                     .position(x: size.width * CGFloat(pose.x), y: size.height * CGFloat(pose.y))
             }
+        }
+    }
+}
+
+// Green confirmation toast shown after Clear Cache completes.
+// Replaces the former glass welcome screen on a completed clear.
+struct NaiseCacheToastInfo: Identifiable, Equatable {
+    let id = UUID()
+    let bytes: Int64
+    var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+}
+
+struct NaiseCacheToast: View {
+    let info: NaiseCacheToastInfo
+    var onDone: () -> Void
+
+    @State private var checked = false
+    @State private var bar: CGFloat = 1
+
+    private let green = Color(red: 0.12, green: 0.78, blue: 0.56)
+
+    private var subtitle: String {
+        info.bytes > 0 ? info.sizeLabel + " dikosongkan" : "Dibersihkan sebentar tadi"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(.white.opacity(0.18)).frame(width: 30, height: 30)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .scaleEffect(checked ? 1 : 0.2)
+                        .opacity(checked ? 1 : 0)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cache dibersihkan").font(.system(size: 15, weight: .semibold))
+                    Text(subtitle).font(.system(size: 12.5)).opacity(0.85)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 13)
+
+            GeometryReader { geo in
+                Capsule().fill(.white.opacity(0.9))
+                    .frame(width: max(0, geo.size.width * bar), height: 3)
+            }
+            .frame(height: 3)
+            .padding(.horizontal, 15)
+            .padding(.bottom, 10)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [green, green.opacity(0.85)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.12))
+        )
+        .shadow(color: green.opacity(0.40), radius: 14, y: 6)
+        .task {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { checked = true }
+            withAnimation(.linear(duration: 2.4)) { bar = 0 }
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            onDone()
         }
     }
 }
