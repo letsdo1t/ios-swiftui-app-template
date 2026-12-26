@@ -29,33 +29,25 @@ struct NaisePlusApp: App {
   @UIApplicationDelegateAdaptor(NaiseAppDelegate.self) private var appDelegate
   @AppStorage(NaiseAppearance.storageKey) private var appearanceRaw = NaiseAppearance.system.rawValue
 
-  /// V2: the before/after intro. People who finished the older one see this once.
-  @AppStorage("naiseOnboardingCompletedV2") private var onboardingCompleted = false
+  // The full intro plays on every cold launch (install, Force Close, restart, after
+  // clearing). `showLaunchWelcome` is view state, so a plain return from the
+  // background — when the app is still running — does not replay it.
   @State private var showLaunchWelcome = true
 
   var body: some Scene {
     WindowGroup {
-      Group {
-        if onboardingCompleted {
-          ZStack {
-            ContentView()
-              .allowsHitTesting(!showLaunchWelcome)
-              .accessibilityHidden(showLaunchWelcome)
-            if showLaunchWelcome {
-              NaiseLaunchWelcome { showLaunchWelcome = false }
-                .zIndex(1)
-                .transition(.opacity)
-            }
-          }
-          .onReceive(NotificationCenter.default.publisher(for: .naiseReplayWelcome)) { _ in
-            showLaunchWelcome = true
-          }
-        } else {
-          NaiseIntroView {
-            showLaunchWelcome = false
-            onboardingCompleted = true
-          }
+      ZStack {
+        ContentView()
+          .allowsHitTesting(!showLaunchWelcome)
+          .accessibilityHidden(showLaunchWelcome)
+        if showLaunchWelcome {
+          NaiseIntroView { withAnimation(.easeOut(duration: 0.22)) { showLaunchWelcome = false } }
+            .zIndex(1)
+            .transition(.opacity)
         }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .naiseReplayWelcome)) { _ in
+        showLaunchWelcome = true
       }
       .onOpenURL { NaiseShareReturn.handle($0) }
       .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
