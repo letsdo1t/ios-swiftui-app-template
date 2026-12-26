@@ -243,6 +243,13 @@ struct NaiseLocalOutput {
 }
 
 // A single selection drives the file row, all metadata and all three file actions.
+/// The build that is really installed, so an old IPA is easy to notice.
+enum NaiseBuild {
+    static var label: String {
+        "Build " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–")
+    }
+}
+
 enum NaiseTemporaryFiles {
     private static let prefixes = ["NaiseOriginal_", "NaisePicker_", "NaiseBG-", "naise-edited-", "naise-mixed-", "naise-song-",
                                    "naise-share-"]
@@ -964,6 +971,7 @@ struct ContentView: View {
     @State private var failure: String?
     @State private var settings = false
     @State private var showCacheWelcome = false
+    @State private var showIntroAgain = false
     @State private var lastBackgroundedAt: Date?
     @State private var showPremium = false
     @State private var confirmingClearCache = false
@@ -1119,6 +1127,9 @@ struct ContentView: View {
             serverSettings
                 .fullScreenCover(isPresented: $showCacheWelcome) {
                     NaiseLaunchWelcome { showCacheWelcome = false }
+                }
+                .fullScreenCover(isPresented: $showIntroAgain) {
+                    NaiseIntroView { showIntroAgain = false }
                 }
         }
         .fullScreenCover(item: $editorRequest, onDismiss: {
@@ -1990,6 +2001,26 @@ struct ContentView: View {
                     .disabled(clearingCache)
                 }
                 settingsGroup("Storage") { clearCacheRow }
+                settingsGroup("About") {
+                    VStack(spacing: 0) {
+                        Button { showIntroAgain = true } label: {
+                            settingsRow("sparkles") {
+                                Text("Replay Intro")
+                                Spacer(minLength: 8)
+                                Image(systemName: "play.fill").font(.system(size: 12)).foregroundStyle(theme.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        settingsDivider
+                        settingsRow("info.circle") {
+                            Text("Version")
+                            Spacer(minLength: 8)
+                            Text(NaiseBuild.label).foregroundStyle(theme.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 22)

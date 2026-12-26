@@ -68,6 +68,7 @@ targets:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [fb1179527731486793]
         CFBundleDisplayName: "Naise+"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSPhotoLibraryUsageDescription: "Naise+ needs access to your Photos library so you can select videos to enhance."
         NSPhotoLibraryAddUsageDescription: "Naise+ needs permission to save enhanced videos to your Photos library."
         NSLocationWhenInUseUsageDescription: "NAISE+ uses your location only when you tap Location to add a place label to your video."

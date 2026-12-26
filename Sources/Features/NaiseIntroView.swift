@@ -57,22 +57,43 @@ final class NaiseIntroClock: ObservableObject {
             film.actionAtItemEnd = .pause
             film.allowsExternalPlayback = false
             film.preventsDisplaySleepDuringVideoPlayback = false
-            film.automaticallyWaitsToMinimizeStalling = false
             player = film
         } else {
             player = nil
         }
     }
 
+    /// The film may start only once its first frame is on screen. Starting earlier
+    /// can be ignored by iOS, which left the glass standing still.
+    private var onScreen = false
+    private var wanted = false
+
     func play() {
-        if time < NaiseIntroMotion.filmEnd { player?.play() }
+        wanted = true
+        startIfReady()
     }
 
-    func pause() { player?.pause() }
+    func filmAppeared() {
+        guard !onScreen else { return }
+        onScreen = true
+        stalled = 0
+        startIfReady()
+    }
+
+    private func startIfReady() {
+        guard wanted, onScreen, time < NaiseIntroMotion.filmEnd,
+              let player, player.timeControlStatus == .paused else { return }
+        player.play()
+    }
+
+    func pause() {
+        wanted = false
+        player?.pause()
+    }
 
     func finish() {
         time = max(time, NaiseIntroMotion.end)
-        player?.pause()
+        pause()
     }
 
     func tick(_ now: Date) -> Double {
@@ -88,7 +109,9 @@ final class NaiseIntroClock: ObservableObject {
             stalled = 0
         } else {
             stalled += step
-            if player == nil || stalled > 1.2 { time += step }
+            startIfReady()
+            // Only a film that truly cannot play is skipped, and then the whole of it.
+            if player == nil || stalled > 4 { time = NaiseIntroMotion.filmEnd }
         }
         return time
     }
@@ -142,7 +165,7 @@ struct NaiseIntroView: View {
             NaiseIntroCopy(time: time)
             NaiseIntroLogo(time: time, size: size)
             if time < NaiseIntroMotion.filmEnd, let player = clock.player {
-                NaiseIntroFilm(player: player)
+                NaiseIntroFilm(player: player, onFirstFrame: clock.filmAppeared)
                     .opacity(1 - NaiseIntroMotion.progress(time, 2.28, NaiseIntroMotion.filmEnd))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -448,6 +471,13 @@ private struct NaiseIntroLogo: View {
 
 private struct NaiseIntroFilm: UIViewRepresentable {
     let player: AVPlayer
+    let onFirstFrame: @MainActor () -> Void
+
+    @MainActor final class Coordinator {
+        var observation: NSKeyValueObservation?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> NaisePlayerUIView {
         let view = NaisePlayerUIView()
@@ -455,10 +485,90 @@ private struct NaiseIntroFilm: UIViewRepresentable {
         view.backgroundColor = UIColor(red: 15 / 255, green: 16 / 255, blue: 19 / 255, alpha: 1)
         view.playerLayer.videoGravity = .resizeAspectFill
         view.playerLayer.player = player
+        let appeared = onFirstFrame
+        context.coordinator.observation = view.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            Task { @MainActor in appeared() }
+        }
         return view
     }
 
     func updateUIView(_ view: NaisePlayerUIView, context: Context) {
         if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
+
+    static func dismantleUIView(_ view: NaisePlayerUIView, coordinator: Coordinator) {
+        coordinator.observation?.invalidate()
+        view.playerLayer.player = nil
+    }
+}
+
+/// Shown on every launch: the same glass logo cracks, spins and rejoins, then the app opens.
+/// A tap skips it. Nothing here touches the network or stops processing.
+struct NaiseLaunchWelcome: View {
+    let onFinish: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var clock = NaiseIntroClock()
+    @State private var finished = false
+
+    private var still: Bool { reduceMotion || voiceOver }
+
+    var body: some View {
+        GeometryReader { full in
+            TimelineView(.animation(paused: still)) { context in
+                let time = still ? NaiseIntroMotion.filmEnd : clock.tick(context.date)
+                ZStack {
+                    Color(red: 15 / 255, green: 16 / 255, blue: 19 / 255)
+                    NaiseLaunchLogo(size: full.size)
+                        .opacity(time > 2.15 ? 1 : 0)
+                    if time < NaiseIntroMotion.filmEnd, let player = clock.player {
+                        NaiseIntroFilm(player: player, onFirstFrame: clock.filmAppeared)
+                            .opacity(1 - NaiseIntroMotion.progress(time, 2.28, NaiseIntroMotion.filmEnd))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onChange(of: time >= NaiseIntroMotion.filmEnd + 0.15) { _, over in
+                    if over { finish() }
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .contentShape(Rectangle())
+        .onTapGesture { finish() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Welcome to NAISE+")
+        .onAppear { if !still { clock.play() } }
+        .onDisappear { clock.pause() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !still { clock.play() }
+        }
+        .task {
+            // Also the safety net if the film cannot run.
+            try? await Task.sleep(for: .milliseconds(still ? 650 : 8000))
+            if !Task.isCancelled { finish() }
+        }
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        clock.pause()
+        if reduceMotion { onFinish() } else { withAnimation(.easeOut(duration: 0.22)) { onFinish() } }
+    }
+}
+
+private struct NaiseLaunchLogo: View {
+    let size: CGSize
+
+    var body: some View {
+        // Same place and size as the last frame of the film.
+        let fill: CGFloat = max(size.width / 390, size.height / 840.67)
+        Image("NaiseIntroLogo")
+            .resizable()
+            .frame(width: 200 * fill, height: 200 * fill)
+            .position(x: size.width / 2, y: size.height / 2 - 48.2 * fill)
     }
 }
