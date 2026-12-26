@@ -27,7 +27,7 @@ jobs:
   build:
     name: Build unsigned IPA
     runs-on: macos-26-intel
-    timeout-minutes: 40
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -76,6 +76,7 @@ jobs:
             -derivedDataPath build \
             clean build \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -solver-expression-time-threshold=60' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""

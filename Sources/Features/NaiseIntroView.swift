@@ -519,20 +519,7 @@ struct NaiseLaunchWelcome: View {
     var body: some View {
         GeometryReader { full in
             TimelineView(.animation(paused: still)) { context in
-                let time = still ? NaiseIntroMotion.filmEnd : clock.tick(context.date)
-                ZStack {
-                    Color(red: 15 / 255, green: 16 / 255, blue: 19 / 255)
-                    NaiseLaunchLogo(size: full.size)
-                        .opacity(time > 2.15 ? 1 : 0)
-                    if time < NaiseIntroMotion.filmEnd, let player = clock.player {
-                        NaiseIntroFilm(player: player, onFirstFrame: clock.filmAppeared)
-                            .opacity(1 - NaiseIntroMotion.progress(time, 2.28, NaiseIntroMotion.filmEnd))
-                            .allowsHitTesting(false)
-                    }
-                }
-                .onChange(of: time >= NaiseIntroMotion.filmEnd + 0.15) { _, over in
-                    if over { finish() }
-                }
+                picture(time: still ? NaiseIntroMotion.filmEnd : clock.tick(context.date), size: full.size)
             }
         }
         .ignoresSafeArea()
@@ -550,6 +537,21 @@ struct NaiseLaunchWelcome: View {
             try? await Task.sleep(for: .milliseconds(still ? 650 : 8000))
             if !Task.isCancelled { finish() }
         }
+    }
+
+    private func picture(time: Double, size: CGSize) -> some View {
+        let over: Bool = time >= NaiseIntroMotion.filmEnd + 0.15
+        let filmShare: Double = 1 - NaiseIntroMotion.progress(time, 2.28, NaiseIntroMotion.filmEnd)
+        return ZStack {
+            Color(red: 0.059, green: 0.063, blue: 0.075)
+            NaiseLaunchLogo(size: size).opacity(time > 2.15 ? 1 : 0)
+            if time < NaiseIntroMotion.filmEnd, let player = clock.player {
+                NaiseIntroFilm(player: player, onFirstFrame: clock.filmAppeared)
+                    .opacity(filmShare)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: over) { _, now in if now { finish() } }
     }
 
     private func finish() {

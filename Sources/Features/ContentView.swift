@@ -243,6 +243,19 @@ struct NaiseLocalOutput {
 }
 
 // A single selection drives the file row, all metadata and all three file actions.
+private struct NaiseAboutRowStyle: ViewModifier {
+    let ink: Color
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 16))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
 /// The build that is really installed, so an old IPA is easy to notice.
 enum NaiseBuild {
     static var label: String {
@@ -2001,26 +2014,7 @@ struct ContentView: View {
                     .disabled(clearingCache)
                 }
                 settingsGroup("Storage") { clearCacheRow }
-                settingsGroup("About") {
-                    VStack(spacing: 0) {
-                        Button { showIntroAgain = true } label: {
-                            settingsRow("sparkles") {
-                                Text("Replay Intro")
-                                Spacer(minLength: 8)
-                                Image(systemName: "play.fill").font(.system(size: 12)).foregroundStyle(theme.secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        settingsDivider
-                        settingsRow("info.circle") {
-                            Text("Version")
-                            Spacer(minLength: 8)
-                            Text(NaiseBuild.label).foregroundStyle(theme.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
+                settingsGroup("About") { aboutRows }
             }
             .padding(.horizontal, 20)
             .padding(.top, 22)
@@ -2164,6 +2158,40 @@ struct ContentView: View {
             }
         }
     }
+
+    private var aboutRows: some View {
+        VStack(spacing: 0) {
+            replayIntroRow
+            settingsDivider
+            buildRow
+        }
+    }
+
+    private var replayIntroRow: some View {
+        Button(action: replayIntro) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles").frame(width: 22)
+                Text("Replay Intro")
+                Spacer(minLength: 8)
+                Image(systemName: "play.fill").font(.system(size: 12))
+            }
+            .modifier(NaiseAboutRowStyle(ink: theme.ink))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var buildRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "info.circle").frame(width: 22)
+            Text("Version")
+            Spacer(minLength: 8)
+            Text(NaiseBuild.label).foregroundStyle(theme.secondary)
+        }
+        .modifier(NaiseAboutRowStyle(ink: theme.ink))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func replayIntro() { showIntroAgain = true }
 
     private var settingsDivider: some View {
         Rectangle().fill(theme.ink.opacity(0.10)).frame(height: 1).padding(.leading, 50)
